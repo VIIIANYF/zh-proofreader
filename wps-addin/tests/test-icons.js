@@ -125,7 +125,7 @@ assert.ok(html.includes("v0.5.3"), "header version pill must show v0.5.3");
     assert.ok(html.includes('id="' + id + '"'), "taskpane.html missing #" + id);
 });
 
-// 10) Pure general-purpose edition: no mode-specific UI or residual references.
+// 10) UI audit: no unexpected mode-specific UI or residual references.
 // 片段拆分拼接，避免测试源码自身在版本审计的正则扫描中命中。
 const join = (...parts) => parts.join("");
 const forbiddenFragments = [

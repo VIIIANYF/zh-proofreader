@@ -1,0 +1,36 @@
+﻿=== WPS COM API PROBE ===
+APP name=Microsoft Word version=12.0
+DOC name=test-boundaries.docx
+Content.Start=0 Content.End=214
+Paragraphs.Count=18
+Tables.Count=1
+P1 start=0 end=16 text=[WPS 边界探测示例文档\r]
+P2 start=16 end=43 text=[正文第一段：既使条件成立，他跑的快，我们要再接再励。\r]
+P3 start=43 end=77 text=[正文第二段：内联图片前文字 / 内联图片后文字，截止目前一切正常。\r]
+P4 start=77 end=130 text=[正文第三段：链接 示例链接\r]
+P5 start=130 end=134 text=[表头一\r\a]
+P6 start=134 end=138 text=[表头二\r\a]
+P7 start=138 end=146 text=[既使表头也校对\r\a]
+P8 start=146 end=147 text=[\r\a]
+TABLE1 start=130 end=181 rows=3 cols=3
+CELL row=1 item=1 RowIndex=1 ColumnIndex=1 start=130 end=134 text=[表头一\r\a]
+CELL row=1 item=2 RowIndex=1 ColumnIndex=2 start=134 end=138 text=[表头二\r\a]
+CELL row=1 item=3 RowIndex=1 ColumnIndex=3 start=138 end=146 text=[既使表头也校对\r\a]
+CELL row=2 item=1 RowIndex=2 ColumnIndex=1 start=147 end=153 text=[单元格 A\r\a]
+CELL row=2 item=2 RowIndex=2 ColumnIndex=2 start=153 end=158 text=[按耐不住\r\a]
+CELL row=2 item=3 RowIndex=2 ColumnIndex=3 start=158 end=163 text=[截止目前\r\a]
+CELL row=3 item=1 RowIndex=3 ColumnIndex=1 start=164 end=170 text=[单元格 C\r\a]
+CELL row=3 item=2 RowIndex=3 ColumnIndex=2 start=170 end=175 text=[正常内容\r\a]
+CELL row=3 item=3 RowIndex=3 ColumnIndex=3 start=175 end=180 text=[迫不急待\r\a]
+SECTION headers=3 footers=3
+HEADER 1 start=216 end=229 text=[页眉：既使是页眉也要校对\r]
+HEADER 2 start=241 end=242 text=[\r]
+HEADER 3 start=243 end=244 text=[\r]
+FOOTER 1 start=229 end=241 text=[页脚：截止目前页脚内容\r]
+FOOTER 2 start=242 end=243 text=[\r]
+FOOTER 3 start=244 end=245 text=[\r]
+P3.InlineShapes.Count=1
+P3.INLINE1 start=57 end=58 type=3
+P3.Hyperlinks.Count=0
+P4.InlineShapes.Count=0
+P4.Hyperlinks.Count=1

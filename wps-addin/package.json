@@ -1,0 +1,20 @@
+{
+    "name": "zhproof",
+    "version": "0.4.1",
+    "private": true,
+    "description": "zhproof 本地 AI 中文校对 WPS 加载项",
+    "scripts": {
+        "dev": "vite --port 3889",
+        "build": "vite build",
+        "preview": "vite preview",
+        "debug": "wpsjs debug",
+        "publish": "wpsjs publish",
+        "test": "node tests/test-core.js && node tests/test-wps-api.js && node tests/test-locate.js",
+        "install-local": "powershell -ExecutionPolicy Bypass -File scripts/install-local.ps1"
+    },
+    "devDependencies": {
+        "vite": "^5.3.1",
+        "wps-jsapi-declare": "latest",
+        "wpsjs": "^2.2.3"
+    }
+}

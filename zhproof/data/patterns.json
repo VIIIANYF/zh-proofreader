@@ -1,0 +1,387 @@
+{
+  "version": 1,
+  "description": "基于正则的上下文规则：错别字变体、词语搭配、语义重复、语法/句式、逻辑/数量。pattern 使用 Python re 语法。",
+  "patterns": [
+    {
+      "id": "COLLOCATION_JIEZHI",
+      "category": "collocation",
+      "severity": "error",
+      "pattern": "截止(?=目前|现在|当前|今日|今天|今年|去年|本年|本月|本周|上周|20\\d{2}年|年底|上月底|本月底)",
+      "message": "「截止」表示停止；表示「到某时为止」应用「截至」。",
+      "suggestion": "截至",
+      "replacement": "截至",
+      "fixable": true,
+      "description": "截至/截止搭配"
+    },
+    {
+      "id": "COLLOCATION_JIEZHI_DAO",
+      "category": "collocation",
+      "severity": "error",
+      "pattern": "截止到",
+      "message": "「截止到」宜改为「截至」。",
+      "suggestion": "截至",
+      "replacement": "截至",
+      "fixable": true,
+      "description": "截止到/截至"
+    },
+    {
+      "id": "REDUNDANT_JIEZHI_DAO",
+      "category": "redundancy",
+      "severity": "warning",
+      "pattern": "截至到",
+      "message": "「截至」已含「到」义，「截至到」语义重复。",
+      "suggestion": "截至",
+      "replacement": "截至",
+      "fixable": true,
+      "description": "截至到"
+    },
+    {
+      "id": "TYPO_YIJING",
+      "category": "typo",
+      "severity": "error",
+      "pattern": "以经(?!验|典|济|营|过|常|历|手|理|销|费|线|纪|纬|受|办|管)",
+      "message": "疑似把「已经」误写为「以经」（已用先行词排除「以经验」「以经济」等合法组合）。",
+      "suggestion": "已经",
+      "replacement": "已经",
+      "fixable": true,
+      "description": "以经/已经"
+    },
+    {
+      "id": "TYPO_YINGAI",
+      "category": "typo",
+      "severity": "error",
+      "pattern": "(?<![原主])因该",
+      "message": "疑似把「应该」误写为「因该」。",
+      "suggestion": "应该",
+      "replacement": "应该",
+      "fixable": true,
+      "description": "因该/应该"
+    },
+    {
+      "id": "TYPO_ZUOWEI",
+      "category": "typo",
+      "severity": "error",
+      "pattern": "做为",
+      "message": "「做为」通常应写作「作为」。",
+      "suggestion": "作为",
+      "replacement": "作为",
+      "fixable": true,
+      "description": "做为/作为"
+    },
+    {
+      "id": "TYPO_JINGZHENG",
+      "category": "typo",
+      "severity": "error",
+      "pattern": "竟争(?=力|对手|激烈|优势|机制|环境|态势|格局|中|的)",
+      "message": "疑似把「竞争」误写为「竟争」。",
+      "suggestion": "竞争",
+      "replacement": "竞争",
+      "fixable": true,
+      "description": "竟争/竞争"
+    },
+    {
+      "id": "TYPO_JUEDUI",
+      "category": "typo",
+      "severity": "error",
+      "pattern": "决对(?=的|地|不|是|没有|正确|安全|优势|领先|支持|错误)",
+      "message": "疑似把「绝对」误写为「决对」。",
+      "suggestion": "绝对",
+      "replacement": "绝对",
+      "fixable": true,
+      "description": "决对/绝对"
+    },
+    {
+      "id": "TYPO_ANZHUANG",
+      "category": "typo",
+      "severity": "error",
+      "pattern": "按装(?=好|完|了|的|空调|设备|系统|软件|程序|人员|公司)",
+      "message": "疑似把「安装」误写为「按装」（已排除「按装置」「按装修」等合法组合）。",
+      "suggestion": "安装",
+      "replacement": "安装",
+      "fixable": true,
+      "description": "按装/安装"
+    },
+    {
+      "id": "TYPO_DUANLIAN",
+      "category": "typo",
+      "severity": "error",
+      "pattern": "锻练(?=身体|自己|队伍|能力|意志|出|了|得|的)",
+      "message": "疑似把「锻炼」误写为「锻练」。",
+      "suggestion": "锻炼",
+      "replacement": "锻炼",
+      "fixable": true,
+      "description": "锻练/锻炼"
+    },
+    {
+      "id": "TYPO_TIGANG",
+      "category": "typo",
+      "severity": "error",
+      "pattern": "题纲(?=挈领|如下|已经|是|的|目录|内容|要点)",
+      "message": "疑似把「提纲」误写为「题纲」。",
+      "suggestion": "提纲",
+      "replacement": "提纲",
+      "fixable": true,
+      "description": "题纲/提纲"
+    },
+    {
+      "id": "COLLOCATION_DENGLU",
+      "category": "collocation",
+      "severity": "warning",
+      "pattern": "登陆(?=网站|系统|账号|帐号|账户|平台|页面|客户端|邮箱|App|APP|app|成功|失败|入口|界面)",
+      "message": "进入网站/系统用「登录」；「登陆」一般指登上陆地。",
+      "suggestion": "登录",
+      "replacement": "登录",
+      "fixable": true,
+      "description": "登录/登陆"
+    },
+    {
+      "id": "COLLOCATION_FANYING",
+      "category": "collocation",
+      "severity": "warning",
+      "pattern": "反应(?=问题|意见|诉求|了问题|出了问题)",
+      "message": "把情况、意见告诉有关方面应用「反映」。",
+      "suggestion": "反映",
+      "replacement": "反映",
+      "fixable": true,
+      "description": "反映/反应"
+    },
+    {
+      "id": "COLLOCATION_QISHI",
+      "category": "collocation",
+      "severity": "error",
+      "pattern": "(招聘|征稿|寻物|遗失|招领|寻人)(启示)",
+      "message": "公告类文体应用「启事」；「启示」指启发。",
+      "suggestion": "启事",
+      "replacement_template": "\\1启事",
+      "fixable": true,
+      "description": "启事/启示"
+    },
+    {
+      "id": "TYPO_BIDINGPIN",
+      "category": "typo",
+      "severity": "error",
+      "pattern": "必须(?=品)",
+      "message": "「必需品」应用「必需」。",
+      "suggestion": "必需",
+      "replacement": "必需",
+      "fixable": true,
+      "description": "必需品/必须"
+    },
+    {
+      "id": "COLLOCATION_GUODU",
+      "category": "collocation",
+      "severity": "warning",
+      "pattern": "过度(?=时期|阶段|地带|政府)",
+      "message": "表示从一种状态转到另一种状态应用「过渡」。",
+      "suggestion": "过渡",
+      "replacement": "过渡",
+      "fixable": true,
+      "description": "过渡/过度（时期）"
+    },
+    {
+      "id": "COLLOCATION_GUODU2",
+      "category": "collocation",
+      "severity": "warning",
+      "pattern": "过渡(?=紧张|劳累|疲劳|兴奋|悲伤|恐慌|焦虑|消费|开发|依赖|强调|关注|追求)",
+      "message": "表示程度超过限度应用「过度」。",
+      "suggestion": "过度",
+      "replacement": "过度",
+      "fixable": true,
+      "description": "过渡/过度（程度）"
+    },
+    {
+      "id": "REDUNDANT_YUE",
+      "category": "redundancy",
+      "severity": "warning",
+      "pattern": "(大约|约|大概|将近|近)([^。！？；\\n]{0,10}?)(左右|上下)",
+      "message": "「约/大约」与「左右/上下」语义重复，保留其一即可。",
+      "suggestion": "删去「大约/约」或「左右/上下」",
+      "fixable": false,
+      "description": "约……左右"
+    },
+    {
+      "id": "REDUNDANT_CHAOGUO",
+      "category": "redundancy",
+      "severity": "warning",
+      "pattern": "(超过|逾)([^。！？；\\n]{0,10}?)(以上|左右)",
+      "message": "「超过/逾」与「以上」语义重复，保留其一即可。",
+      "suggestion": "删去「超过/逾」或「以上/左右」",
+      "fixable": false,
+      "description": "超过……以上"
+    },
+    {
+      "id": "REDUNDANT_ZHIHAO",
+      "category": "redundancy",
+      "severity": "warning",
+      "pattern": "(至少|最少)([^。！？；\\n]{0,8}?)(以上)",
+      "message": "「至少」与「以上」语义重复，保留其一即可。",
+      "suggestion": "删去「以上」",
+      "fixable": false,
+      "description": "至少……以上"
+    },
+    {
+      "id": "REDUNDANT_ZUIDUO",
+      "category": "redundancy",
+      "severity": "warning",
+      "pattern": "(最多|至多)([^。！？；\\n]{0,8}?)(以下)",
+      "message": "「最多/至多」与「以下」语义重复，保留其一即可。",
+      "suggestion": "删去「以下」",
+      "fixable": false,
+      "description": "最多……以下"
+    },
+    {
+      "id": "REDUNDANT_YUYU",
+      "category": "redundancy",
+      "severity": "warning",
+      "pattern": "(约|近|将近)([0-9一二三四五六七八九十百千万]+)(余|多)",
+      "message": "「约/近」与「余/多」都表示约数，语义重复。",
+      "suggestion": "删去「约/近」或「余/多」",
+      "fixable": false,
+      "description": "约……余/多"
+    },
+    {
+      "id": "REDUNDANT_CHAOGUODUO",
+      "category": "redundancy",
+      "severity": "warning",
+      "pattern": "(超过|逾)([0-9一二三四五六七八九十百千万]+)(多)",
+      "message": "「超过」与「多」都表示超出约数，语义重复。",
+      "suggestion": "删去「超过」或「多」",
+      "fixable": false,
+      "description": "超过……多"
+    },
+    {
+      "id": "GRAMMAR_MUDI",
+      "category": "grammar",
+      "severity": "warning",
+      "pattern": "目的是(?:为了|为的是)",
+      "message": "「目的是为了」句式杂糅，可改为「目的是……」或「是为了……」。",
+      "suggestion": "目的是…… / 是为了……",
+      "fixable": false,
+      "description": "目的是为了"
+    },
+    {
+      "id": "GRAMMAR_YUANYIN",
+      "category": "grammar",
+      "severity": "warning",
+      "pattern": "原因是(?:由于|因为)",
+      "message": "「原因是由于/因为」句式杂糅，可改为「原因是……」或「是由于……」。",
+      "suggestion": "原因是…… / 是由于……",
+      "fixable": false,
+      "description": "原因是由于"
+    },
+    {
+      "id": "GRAMMAR_YINWEI",
+      "category": "grammar",
+      "severity": "warning",
+      "pattern": "(?:主要)?是因为[^。！？；\\n]{0,8}?的原因",
+      "message": "「是因为……的原因」句式杂糅，可删去「的原因」。",
+      "suggestion": "删去「的原因」",
+      "fixable": false,
+      "description": "是因为……的原因"
+    },
+    {
+      "id": "REDUNDANT_SHEJI",
+      "category": "redundancy",
+      "severity": "hint",
+      "pattern": "涉及到",
+      "message": "部分规范认为「涉及」已含「到」义，可酌情改为「涉及」。",
+      "suggestion": "涉及",
+      "fixable": false,
+      "description": "涉及到"
+    },
+    {
+      "id": "REDUNDANT_KAIIXUAN",
+      "category": "redundancy",
+      "severity": "warning",
+      "pattern": "凯旋而归",
+      "message": "「凯旋」已含「归来」义，「而归」冗余。",
+      "suggestion": "凯旋",
+      "replacement": "凯旋",
+      "fixable": true,
+      "description": "凯旋而归"
+    },
+    {
+      "id": "REDUNDANT_LILIN",
+      "category": "redundancy",
+      "severity": "warning",
+      "pattern": "前来莅临",
+      "message": "「莅临」已含「来到」义，「前来」冗余。",
+      "suggestion": "莅临",
+      "replacement": "莅临",
+      "fixable": true,
+      "description": "前来莅临"
+    },
+    {
+      "id": "REDUNDANT_QINYAN",
+      "category": "redundancy",
+      "severity": "hint",
+      "pattern": "亲眼目睹",
+      "message": "部分规范认为「目睹」已含「亲眼」义，可酌情改为「目睹」。",
+      "suggestion": "目睹",
+      "fixable": false,
+      "description": "亲眼目睹"
+    },
+    {
+      "id": "GRAMMAR_WUSHI",
+      "category": "grammar",
+      "severity": "warning",
+      "pattern": "无时无刻(?![不]).{0,3}[都也总在]",
+      "message": "「无时无刻」与「都/在」连用易造成语义颠倒；应为「无时无刻不……」或「每时每刻都……」。",
+      "suggestion": "无时无刻不…… / 每时每刻都……",
+      "fixable": false,
+      "description": "无时无刻都"
+    },
+    {
+      "id": "REDUNDANT_ZAICI",
+      "category": "redundancy",
+      "severity": "warning",
+      "pattern": "(再次|重新|反复)重复",
+      "message": "「再次/重新/反复」与「重复」语义重复，保留其一即可。",
+      "suggestion": "删去「再次/重新/反复」",
+      "fixable": false,
+      "description": "再次重复"
+    },
+    {
+      "id": "LOGIC_JIANSHAN",
+      "category": "logic",
+      "severity": "warning",
+      "pattern": "(降低|减少|下降|缩小)(?:了|至|到)?[^。！？；\\n]{0,6}?倍",
+      "message": "数量减少不宜用「倍」表述，建议改用百分比或「变为原来的几分之一」。",
+      "suggestion": "改用百分比或分数表述",
+      "fixable": false,
+      "description": "减少……倍"
+    },
+    {
+      "id": "TYPO_BURU",
+      "category": "typo",
+      "severity": "warning",
+      "pattern": "不尽人意",
+      "message": "规范成语为「不尽如人意」。",
+      "suggestion": "不尽如人意",
+      "replacement": "不尽如人意",
+      "fixable": true,
+      "description": "不尽人意"
+    },
+    {
+      "id": "REDUNDANT_WEIZHI",
+      "category": "redundancy",
+      "severity": "hint",
+      "pattern": "截至(?:目前|现在|今日|今天|今年|去年|本月|本周|上周|20\\d{2}年)为止",
+      "message": "「截至」已含「到……为止」义，可考虑删去「为止」。",
+      "suggestion": "删去「为止」",
+      "fixable": false,
+      "description": "截至目前为止"
+    },
+    {
+      "id": "COLLOCATION_DUGUO",
+      "category": "collocation",
+      "severity": "warning",
+      "pattern": "度过(?=了?难关)",
+      "message": "「难关」宜用「渡过」，表示克服困难。",
+      "suggestion": "渡过难关",
+      "replacement": "渡过",
+      "fixable": true,
+      "description": "度过难关/渡过难关"
+    }
+  ]
+}

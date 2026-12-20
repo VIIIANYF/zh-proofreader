@@ -1,0 +1,6 @@
+text,type,match,rules,note
+REA,term,word,,项目名
+WPS,term,word,,产品名
+OfficeAI,term,word,,产品名
+校对,term,substring,,常用词
+pynini,term,word,,开源库名

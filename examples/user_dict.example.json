@@ -1,0 +1,38 @@
+{
+  "version": 1,
+  "entries": [
+    {
+      "text": "REA",
+      "type": "term",
+      "match": "word",
+      "rules": [],
+      "note": "项目名；按 ASCII 词边界匹配，避免误伤其他英文单词"
+    },
+    {
+      "text": "WPS",
+      "type": "term",
+      "match": "word",
+      "note": "产品名"
+    },
+    {
+      "text": "OfficeAI",
+      "type": "term",
+      "match": "word",
+      "note": "产品名"
+    },
+    {
+      "text": "《截止目前》",
+      "type": "whitelist",
+      "match": "substring",
+      "rules": ["collocation"],
+      "note": "书名；只豁免「词语搭配」类规则，保留原文"
+    },
+    {
+      "text": "既使率",
+      "type": "term",
+      "match": "substring",
+      "rules": ["TYPO_WORD"],
+      "note": "示例：团队自造指标名；仅豁免错别字词表，其他规则仍生效"
+    }
+  ]
+}

@@ -1,0 +1,76 @@
+{
+  "version": 1,
+  "description": "内置白名单：避免规则在固定词语、成语上误报。可按 kind/match/rules 继续扩展，也可在用户词库中追加。",
+  "entries": [
+    {
+      "text": "的的确确",
+      "type": "whitelist",
+      "match": "substring",
+      "rules": ["TYPO_DUPLICATE_CHAR"],
+      "note": "成语，含「的的」但不是重复误写"
+    },
+    {
+      "text": "实实在在",
+      "type": "whitelist",
+      "match": "substring",
+      "rules": ["TYPO_DUPLICATE_CHAR"],
+      "note": "固定搭配，含「在在」"
+    },
+    {
+      "text": "和和美美",
+      "type": "whitelist",
+      "match": "substring",
+      "rules": ["TYPO_DUPLICATE_CHAR"],
+      "note": "成语，含「和和」"
+    },
+    {
+      "text": "和和气气",
+      "type": "whitelist",
+      "match": "substring",
+      "rules": ["TYPO_DUPLICATE_CHAR"],
+      "note": "成语，含「和和」"
+    },
+    {
+      "text": "从从容容",
+      "type": "whitelist",
+      "match": "substring",
+      "rules": ["TYPO_DUPLICATE_CHAR"],
+      "note": "成语，含「从从」"
+    },
+    {
+      "text": "是是非非",
+      "type": "whitelist",
+      "match": "substring",
+      "rules": ["TYPO_DUPLICATE_CHAR"],
+      "note": "成语，含「是是」"
+    },
+    {
+      "text": "了了分明",
+      "type": "whitelist",
+      "match": "substring",
+      "rules": ["TYPO_DUPLICATE_CHAR"],
+      "note": "固定表述，含「了了」"
+    },
+    {
+      "text": "小时了了",
+      "type": "whitelist",
+      "match": "substring",
+      "rules": ["TYPO_DUPLICATE_CHAR"],
+      "note": "成语，含「了了」"
+    },
+    {
+      "text": "不甚了了",
+      "type": "whitelist",
+      "match": "substring",
+      "rules": ["TYPO_DUPLICATE_CHAR"],
+      "note": "成语，含「了了」"
+    },
+    {
+      "text": "在在皆是",
+      "type": "whitelist",
+      "match": "substring",
+      "rules": ["TYPO_DUPLICATE_CHAR"],
+      "note": "书面语，含「在在」"
+    }
+  ]
+}

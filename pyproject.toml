@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "zhproof"
+version = "0.4.1"
+description = "本地自用中文校对工具：错别字/标点/搭配规则 + 自定义词库白名单，核心零第三方依赖"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = []
+
+[project.optional-dependencies]
+docx = ["python-docx>=1.1"]
+
+[project.scripts]
+zhproof = "zhproof.cli:main"
+zhproof-server = "zhproof.server:main"
+
+[tool.setuptools]
+packages = ["zhproof", "zhproof.rules", "zhproof.ai", "zhproof.rag", "zhproof.review"]
+
+[tool.setuptools.package-data]
+zhproof = ["data/*.csv", "data/*.json"]

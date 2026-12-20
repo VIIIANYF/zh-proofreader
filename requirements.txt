@@ -1,0 +1,11 @@
+# 核心功能只使用 Python 标准库（Python 3.10+），无需安装依赖。
+# AI 校对服务与 WPS 加载项 MVP 同样不需要额外 Python 依赖。
+# WPS 加载项前端依赖见 wps-addin/package.json（Node.js，需 npm install）。
+#
+# 可选依赖（按需安装）：
+#   python-docx>=1.1     # 读取 .docx 文档；不装也能校对 .txt/.md
+#   pycorrector          # 统计/神经网络纠错后端（扩展方向，未内置）
+#   jieba                # 分词，用于更精细的上下文规则（扩展方向）
+#   opencc-python-reimplemented  # 简繁/异体字规范化（扩展方向）
+#   pynini               # 有限状态转换规则（扩展方向；Windows 建议用 conda 安装）
+#   pywin32              # 通过 COM 读取 WPS/Word 活动文档（扩展方向）

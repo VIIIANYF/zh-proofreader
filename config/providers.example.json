@@ -1,0 +1,78 @@
+{
+  "version": 1,
+  "active_provider": "mock",
+  "providers": [
+    {
+      "id": "mock",
+      "type": "mock",
+      "display_name": "本地演示（规则引擎，无需联网）",
+      "model": "zhproof-mock",
+      "timeout_seconds": 60
+    },
+    {
+      "id": "deepseek",
+      "type": "openai_compatible",
+      "display_name": "DeepSeek（思考模式）",
+      "base_url": "https://api.deepseek.com/v1",
+      "chat_path": "/chat/completions",
+      "models_path": "/models",
+      "api_key_env": "DEEPSEEK_API_KEY",
+      "model": "deepseek-reasoner",
+      "temperature": 0.0,
+      "max_tokens": 8192,
+      "timeout_seconds": 300,
+      "thinking_mode": "enabled",
+      "reasoning_effort": "medium",
+      "thinking_dialect": "deepseek",
+      "extra_body": {}
+    },
+    {
+      "id": "qwen",
+      "type": "openai_compatible",
+      "display_name": "通义千问 Qwen（思考模式，OpenAI 兼容）",
+      "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+      "chat_path": "/chat/completions",
+      "models_path": "/models",
+      "api_key_env": "DASHSCOPE_API_KEY",
+      "model": "qwen-plus",
+      "temperature": 0.0,
+      "max_tokens": 8192,
+      "timeout_seconds": 300,
+      "thinking_mode": "enabled",
+      "reasoning_effort": "medium",
+      "thinking_dialect": "dashscope",
+      "extra_body": {}
+    },
+    {
+      "id": "opencode-go",
+      "type": "acp_stdio",
+      "display_name": "OpenCode Go（ACP）",
+      "command": "opencode",
+      "args": ["acp"],
+      "cwd": "",
+      "model": "",
+      "timeout_seconds": 300,
+      "permission_mode": "deny"
+    }
+  ],
+  "embedding": {
+    "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+    "embeddings_path": "/embeddings",
+    "api_key": "${DASHSCOPE_API_KEY}",
+    "api_key_env": "",
+    "model": "text-embedding-v3",
+    "dimensions": 1024,
+    "batch_size": 10,
+    "timeout_seconds": 60,
+    "use_active_provider_auth": false,
+    "headers": {}
+  },
+  "review": {
+    "nursing_skill_dir": ""
+  },
+  "server": {
+    "host": "127.0.0.1",
+    "port": 8765,
+    "token": ""
+  }
+}

@@ -549,7 +549,7 @@ function makeRevisionHarness(paragraphText, revisions, base) {
     const pA = "摘要：样本量偏小，结果需谨慎。\r";
     const cellA = "表格甲内容\r\u0007";
     const cellB = "表格乙内容\r\u0007";
-    const pB = "结论：本研究纳入患者120例。\r";
+    const pB = "结论：本研究纳入样本120例。\r";
     const fullText = pEmpty + pA + cellA + cellB + pB;
     const offsets = { pEmpty: 0 };
     let cursor = pEmpty.length;
@@ -640,7 +640,7 @@ function makeRevisionHarness(paragraphText, revisions, base) {
     const blocks = wps.collectBlocks("full").blocks;
     assert.strictEqual(blocks.length, 4);
     const reviewComments = [
-        { target_id: "P002", anchor_text: "120例", category: "数据与科学性", comment: "样本量请核对。" },
+        { target_id: "P002", anchor_text: "120例", category: "数据与事实表述准确性", comment: "样本量请核对。" },
         { target_id: "T001:R1:C2", anchor_text: "表格乙", category: "表格", comment: "建议改为表格丙。" },
         { target_id: "T001", comment: "表格整体意见。" },
         { target_id: "P001", anchor_text: "样本量 偏小", category: "结构", comment: "空白归一匹配。" },
@@ -652,7 +652,7 @@ function makeRevisionHarness(paragraphText, revisions, base) {
     assert.strictEqual(state.trackRevisions, false);
     assert.strictEqual(state.comments.length, 5);
     const created = state.comments;
-    assert.strictEqual(created[0]._text, "【数据与科学性】样本量请核对。");
+    assert.strictEqual(created[0]._text, "【数据与事实表述准确性】样本量请核对。");
     assert.strictEqual(created[0]._scope.Start, offsets.pB + 10);
     assert.strictEqual(created[0]._scope.End, offsets.pB + 14);
     assert.strictEqual(created[1]._text, "【表格】建议改为表格丙。");
@@ -1031,6 +1031,273 @@ function makeRevisionHarness(paragraphText, revisions, base) {
     assert.strictEqual(doc.Comments.Count, 0);
     assert.strictEqual(item._commentRef, null);
     assert.strictEqual(item._commentTag, "");
+}
+
+// ===========================================================================
+// v0.4.4：性能与 RPC 次数回归测试
+// ===========================================================================
+
+// 8) Mode A（1:1 故事区）：300 字长段含 <w:del> 偏移，定位目标的 doc.Range 调用 <= 3 次。
+{
+    const prefix = "前文内容重复校验。".repeat(20); // 180 字
+    const deleted = "被删文字";
+    const mid = "中间正文段落内容。".repeat(10); // 90 字
+    const tail = "最后目标词句收尾。";
+    const rawStory = prefix + deleted + mid + "情绪加重；反之" + tail;
+    const cleanText = prefix + mid + "情绪加重；反之" + tail;
+    const base = 100;
+    const targetStart = base + rawStory.indexOf("情绪加重") + 2;
+    let rangeCalls = 0;
+
+    const pRange = { Start: base, End: base + rawStory.length, Text: rawStory };
+    const doc = {
+        Paragraphs: { Count: 1, Item: function () { return { Range: pRange }; } },
+        Tables: { Count: 0, Item: function () { return null; } },
+        Range: function (s, e) {
+            rangeCalls += 1;
+            return {
+                Start: s,
+                End: e,
+                get Text() { return rawStory.slice(s - base, e - base); }
+            };
+        }
+    };
+    const block = { index: 0, kind: "paragraph", text: cleanText, range_start: base, paragraph_number: 1 };
+    const item = {
+        paragraph_index: 0,
+        start: cleanText.indexOf("情绪加重") + 2,
+        end: cleanText.indexOf("情绪加重") + 4,
+        original: "加重",
+        revised: "",
+        type: "delete",
+        fixable: true
+    };
+    const sub = wps.resolveItemSubRange(doc, block, { range: pRange, start: base, via: "index" }, item);
+    assert.ok(sub, "Mode A 应精确定位到目标");
+    assert.strictEqual(sub.start, targetStart);
+    assert.strictEqual(sub.end, targetStart + 2);
+    assert.ok(rangeCalls <= 3, "Mode A doc.Range 调用次数过高: " + rangeCalls);
+}
+
+// 9) Mode B（压缩故事区：Range.Text 隐藏 <w:del> 与 \u0005）：
+//    二分定位 300 字长段 <= 16 次 doc.Range；不存在的目标 <= 3 次快速退出。
+{
+    const prefix = "连续观察显示指标变化稳定。".repeat(16); // ~208 字
+    const deleted = "已删冗余内容";
+    const mid = "调查结果记录完整，";
+    const target = "加重";
+    const suffix = "需要进一步评估研究效果。";
+    const rawStory = prefix + deleted + mid + "情绪" + target + suffix;
+    const cleanText = prefix + mid + "情绪" + target + suffix;
+    const base = 200;
+    const targetStoryStart = base + rawStory.indexOf("情绪" + target) + 2;
+    let rangeCalls = 0;
+
+    function visibleSlice(s, e) {
+        const a = Math.max(0, s - base);
+        const b = Math.min(rawStory.length, e - base);
+        const delStart = prefix.length;
+        const delEnd = prefix.length + deleted.length;
+        if (b <= delStart || a >= delEnd) {
+            return rawStory.slice(a, b);
+        }
+        return rawStory.slice(a, Math.min(b, delStart)) + rawStory.slice(Math.max(a, delEnd), b);
+    }
+
+    const pRange = { Start: base, End: base + rawStory.length, Text: cleanText };
+    const doc = {
+        Range: function (s, e) {
+            rangeCalls += 1;
+            return {
+                Start: s,
+                End: e,
+                get Text() { return visibleSlice(s, e); }
+            };
+        }
+    };
+    const block = { index: 0, kind: "paragraph", text: cleanText, range_start: base, paragraph_number: 1 };
+    const item = {
+        paragraph_index: 0,
+        start: cleanText.indexOf("情绪" + target) + 2,
+        end: cleanText.indexOf("情绪" + target) + 4,
+        original: target,
+        revised: "",
+        type: "delete",
+        fixable: true
+    };
+    const sub = wps.resolveItemSubRange(doc, block, { range: pRange, start: base, via: "index" }, item);
+    assert.ok(sub, "Mode B 应通过二分精确定位到目标");
+    assert.strictEqual(sub.start, targetStoryStart);
+    assert.strictEqual(sub.end, targetStoryStart + 2);
+    assert.ok(rangeCalls <= 16, "Mode B doc.Range 调用次数过高: " + rangeCalls);
+
+    // 缺失文本：0 额外扫描直接返回 null。
+    rangeCalls = 0;
+    const missing = wps.resolveItemSubRange(
+        doc,
+        block,
+        { range: pRange, start: base, via: "index" },
+        { paragraph_index: 0, start: 10, end: 14, original: "不存在词", revised: "", fixable: true }
+    );
+    assert.strictEqual(missing, null);
+    assert.ok(rangeCalls <= 3, "Mode B 缺失文本应 <= 3 次退出，实际: " + rangeCalls);
+}
+
+// 10) collectBlocks 提升文档级对象与修订集合计数：40 段文档各集合 Count 最多读 2 次。
+{
+    const counts = { inlineShapes: 0, shapes: 0, hyperlinks: 0, fields: 0, revisions: 0 };
+    const paras = [];
+    let offset = 0;
+    for (let i = 0; i < 40; i += 1) {
+        const text = "第" + (i + 1) + "段正文内容示例。";
+        const start = offset;
+        const end = offset + text.length + 1;
+        offset = end;
+        paras.push({
+            Range: {
+                Start: start,
+                End: end,
+                Text: text + "\r"
+            }
+        });
+    }
+    const emptyCol = (key) => ({
+        get Count() {
+            counts[key] += 1;
+            return 0;
+        },
+        Item: function () { return null; }
+    });
+    const doc = {
+        Content: { Start: 0, End: offset },
+        Sections: { Count: 0, Item: function () { return null; } },
+        Tables: { Count: 0, Item: function () { return null; } },
+        Paragraphs: { Count: paras.length, Item: function (idx) { return paras[idx - 1]; } },
+        InlineShapes: emptyCol("inlineShapes"),
+        Shapes: emptyCol("shapes"),
+        Hyperlinks: emptyCol("hyperlinks"),
+        Fields: emptyCol("fields"),
+        Revisions: emptyCol("revisions")
+    };
+    global.window.Application = { ActiveDocument: doc };
+    const collected = wps.collectBlocks("full");
+    assert.strictEqual(collected.blocks.length, 40);
+    Object.keys(counts).forEach((key) => {
+        assert.ok(counts[key] <= 2, "文档级集合 " + key + " 读取次数过多: " + counts[key]);
+    });
+}
+
+// 11) applyItems 批注 Scope 快路径 + ScreenUpdating 暂停/恢复 + 0 段落回查。
+{
+    const text = "甲乙丙丁戊己庚辛壬癸";
+    let story = text;
+    let paragraphReads = 0;
+    const screenTrace = [];
+    let refreshed = 0;
+    let trackWrites = 0;
+    const comments = [];
+    function mkRange(s, e) {
+        return {
+            Start: s,
+            End: e,
+            get Text() { return story.slice(s, e); },
+            set Text(v) { story = story.slice(0, s) + v + story.slice(e); }
+        };
+    }
+    const items = [1, 3, 5, 7, 9].map((pos, idx) => {
+        const orig = text[pos];
+        const rev = String(idx);
+        const c = {
+            _deleted: false,
+            _s: pos,
+            _e: pos + 1,
+            get Scope() { return mkRange(this._s, this._e); },
+            get Range() { return { Text: "【zhproof #" + (idx + 1) + "】" }; },
+            Delete() {
+                this._deleted = true;
+                const i = comments.indexOf(this);
+                if (i >= 0) comments.splice(i, 1);
+            }
+        };
+        comments.push(c);
+        return {
+            paragraph_index: 0,
+            start: pos,
+            end: pos + 1,
+            original: orig,
+            revised: rev,
+            fixable: true,
+            _commentRef: c,
+            _commentTag: "【zhproof #" + (idx + 1) + "】"
+        };
+    });
+    const doc = {
+        _track: true,
+        get TrackRevisions() { return this._track; },
+        set TrackRevisions(v) { trackWrites += 1; this._track = v; },
+        Paragraphs: {
+            get Count() { paragraphReads += 1; return 1; },
+            Item() { paragraphReads += 1; return { Range: mkRange(0, story.length) }; }
+        },
+        Tables: { Count: 0, Item: () => null },
+        Comments: { Count: comments.length, Item: (i) => comments[i - 1] },
+        Range: mkRange
+    };
+    const app = {
+        _su: true,
+        get ScreenUpdating() { return this._su; },
+        set ScreenUpdating(v) { screenTrace.push(v); this._su = v; },
+        ScreenRefresh() { refreshed += 1; },
+        ActiveDocument: doc,
+        Selection: { Range: { Select() {} } }
+    };
+    global.window.Application = app;
+    const blocks = [{ index: 0, kind: "paragraph", text: text, range_start: 0, paragraph_number: 1 }];
+    const result = wps.applyItems(blocks, items, "revision");
+    assert.strictEqual(result.applied, 5);
+    assert.strictEqual(result.located.comment_scope, 5);
+    assert.strictEqual(paragraphReads, 0, "comment_scope 快路径不应扫描 doc.Paragraphs");
+    assert.strictEqual(trackWrites, 0, "TrackRevisions 已为 true 时不应重复写入");
+    assert.strictEqual(comments.length, 0);
+    assert.strictEqual(story, "甲0丙1戊2庚3壬4");
+    assert.deepStrictEqual(screenTrace, [false, true]);
+    assert.strictEqual(refreshed, 1);
+}
+
+// 12) acceptAllRevisions / rejectAllRevisions：0 修订短路，非 0 时暂停/恢复 ScreenUpdating。
+{
+    let acceptCalls = 0;
+    let rejectCalls = 0;
+    let revCount = 0;
+    const trace = [];
+    global.window.Application = {
+        _su: true,
+        get ScreenUpdating() { return this._su; },
+        set ScreenUpdating(v) { trace.push(v); this._su = v; },
+        ScreenRefresh() {},
+        ActiveDocument: {
+            Revisions: {
+                get Count() { return revCount; },
+                AcceptAll() { acceptCalls += 1; revCount = 0; },
+                RejectAll() { rejectCalls += 1; revCount = 0; }
+            }
+        }
+    };
+    wps.acceptAllRevisions();
+    wps.rejectAllRevisions();
+    assert.strictEqual(acceptCalls, 0);
+    assert.strictEqual(rejectCalls, 0);
+    assert.deepStrictEqual(trace, []);
+
+    revCount = 3;
+    wps.acceptAllRevisions();
+    assert.strictEqual(acceptCalls, 1);
+    assert.deepStrictEqual(trace, [false, true]);
+
+    revCount = 2;
+    wps.rejectAllRevisions();
+    assert.strictEqual(rejectCalls, 1);
+    assert.deepStrictEqual(trace, [false, true, false, true]);
 }
 
 console.log("wps-api tests OK");

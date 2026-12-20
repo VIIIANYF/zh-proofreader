@@ -10,10 +10,8 @@ from unittest import mock
 from zhproof.ai.config import (
     BUILTIN_CONFIG,
     get_embedding_config,
-    get_review_config,
     load_config,
     update_embedding_config,
-    update_review_config,
     validate_config,
 )
 from zhproof.ai.providers import (
@@ -151,6 +149,150 @@ class _ChatHandler(BaseHTTPRequestHandler):
                         }
                     ]
                 },
+            )
+            return
+        if scenario == "length_retry_json":
+            if "max_tokens" in payload:
+                self._write_json(
+                    200,
+                    {
+                        "choices": [
+                            {
+                                "finish_reason": "length",
+                                "message": {
+                                    "content": "",
+                                    "reasoning_content": "思考被截断",
+                                },
+                            }
+                        ],
+                        "usage": {
+                            "completion_tokens": 128,
+                            "completion_tokens_details": {"reasoning_tokens": 128},
+                        },
+                    },
+                )
+                return
+            self._write_json(
+                200,
+                {
+                    "choices": [
+                        {
+                            "finish_reason": "stop",
+                            "message": {
+                                "content": "重试成功正文",
+                                "reasoning_content": "完整思考",
+                            },
+                        }
+                    ],
+                    "usage": {"completion_tokens": 200},
+                },
+            )
+            return
+        if scenario == "length_retry_sse":
+            if "max_tokens" in payload:
+                self._write_sse(
+                    [
+                        {"choices": [{"delta": {"reasoning_content": "思考中"}}]},
+                        {
+                            "choices": [{"delta": {}, "finish_reason": "length"}],
+                            "usage": {
+                                "completion_tokens": 64,
+                                "completion_tokens_details": {"reasoning_tokens": 64},
+                            },
+                        },
+                    ]
+                )
+                return
+            self._write_sse(
+                [
+                    {"choices": [{"delta": {"reasoning_content": "重新思考"}}]},
+                    {"choices": [{"delta": {"content": "流式重试成功"}}]},
+                    {
+                        "choices": [{"delta": {}, "finish_reason": "stop"}],
+                        "usage": {"completion_tokens": 90},
+                    },
+                ]
+            )
+            return
+        if scenario == "length_always_sse":
+            self._write_sse(
+                [
+                    {"choices": [{"delta": {"reasoning_content": "一直思考"}}]},
+                    {
+                        "choices": [{"delta": {}, "finish_reason": "length"}],
+                        "usage": {
+                            "completion_tokens": 512,
+                            "completion_tokens_details": {"reasoning_tokens": 512},
+                        },
+                    },
+                ]
+            )
+            return
+        if scenario == "length_always_json":
+            self._write_json(
+                200,
+                {
+                    "choices": [
+                        {
+                            "finish_reason": "length",
+                            "message": {"content": "", "reasoning_content": "思考过长"},
+                        }
+                    ],
+                    "usage": {
+                        "completion_tokens": 512,
+                        "completion_tokens_details": {"reasoning_tokens": 512},
+                    },
+                },
+            )
+            return
+        if scenario == "retry_max_tokens":
+            if "max_tokens" in payload:
+                self._write_json(
+                    400,
+                    {"error": {"message": "Unsupported parameter: max_tokens"}},
+                )
+                return
+            self._write_json(200, {"choices": [{"message": {"content": "max_tokens兼容成功"}}]})
+            return
+        if scenario == "sse_inline_error":
+            self._write_sse(
+                [
+                    {"error": {"message": "upstream overloaded"}},
+                ]
+            )
+            return
+        if scenario == "dedup_reasoning_json":
+            self._write_json(
+                200,
+                {
+                    "choices": [
+                        {
+                            "finish_reason": "stop",
+                            "message": {
+                                "content": "答案",
+                                "reasoning_content": "相同思考",
+                                "reasoning": "相同思考",
+                            },
+                        }
+                    ]
+                },
+            )
+            return
+        if scenario == "dedup_reasoning_sse":
+            self._write_sse(
+                [
+                    {
+                        "choices": [
+                            {
+                                "delta": {
+                                    "reasoning_content": "相同片段",
+                                    "reasoning": "相同片段",
+                                }
+                            }
+                        ]
+                    },
+                    {"choices": [{"delta": {"content": "答案"}}]},
+                ]
             )
             return
         # 默认：普通（非流式）JSON 响应，沿用旧版字段结构。
@@ -669,6 +811,122 @@ class ProviderStreamingTests(_ServerMixin, unittest.TestCase):
             stream_provider.stream_complete([{"role": "user", "content": "hi"}])
         self.assertIn("模型返回了空内容", str(caught.exception))
 
+    def test_max_tokens_omission_and_override(self):
+        for value in (None, 0, "", -10):
+            with self.subTest(max_tokens=value):
+                _ChatHandler.records = []
+                provider = self.make_provider("json", max_tokens=value)
+                provider.complete([{"role": "user", "content": "hi"}])
+                self.assertNotIn("max_tokens", _ChatHandler.records[-1]["payload"])
+
+        _ChatHandler.records = []
+        provider = self.make_provider("json", max_tokens=4096)
+        provider.complete([{"role": "user", "content": "hi"}])
+        self.assertEqual(_ChatHandler.records[-1]["payload"]["max_tokens"], 4096)
+
+        _ChatHandler.records = []
+        provider.complete([{"role": "user", "content": "hi"}], overrides={"max_tokens": None})
+        self.assertNotIn("max_tokens", _ChatHandler.records[-1]["payload"])
+
+        _ChatHandler.records = []
+        provider.complete([{"role": "user", "content": "hi"}], overrides={"max_tokens": 16384})
+        self.assertEqual(_ChatHandler.records[-1]["payload"]["max_tokens"], 16384)
+
+    def test_length_empty_retries_without_max_tokens(self):
+        provider = self.make_provider("length_retry_json", max_tokens=8192)
+        result = provider.complete_with_reasoning([{"role": "user", "content": "hi"}])
+        self.assertEqual(result.content, "重试成功正文")
+        self.assertEqual(result.finish_reason, "stop")
+        self.assertEqual(len(_ChatHandler.records), 2)
+        self.assertEqual(_ChatHandler.records[0]["payload"]["max_tokens"], 8192)
+        self.assertNotIn("max_tokens", _ChatHandler.records[1]["payload"])
+
+        _ChatHandler.records = []
+        reasoning_chunks: list[str] = []
+        stream_provider = self.make_provider("length_retry_sse", max_tokens=8192)
+        stream_result = stream_provider.stream_complete(
+            [{"role": "user", "content": "hi"}],
+            on_reasoning=reasoning_chunks.append,
+        )
+        self.assertEqual(stream_result.content, "流式重试成功")
+        self.assertEqual(stream_result.finish_reason, "stop")
+        self.assertEqual(len(_ChatHandler.records), 2)
+        self.assertEqual(_ChatHandler.records[0]["payload"]["max_tokens"], 8192)
+        self.assertNotIn("max_tokens", _ChatHandler.records[1]["payload"])
+        self.assertTrue(any("max_tokens=8192" in chunk for chunk in reasoning_chunks))
+        self.assertIn("max_tokens=8192", stream_result.reasoning)
+
+    def test_length_empty_diagnostic_error(self):
+        provider = self.make_provider("length_always_json", max_tokens=None)
+        with self.assertRaises(ProviderError) as caught:
+            provider.complete_with_reasoning([{"role": "user", "content": "hi"}])
+        msg = str(caught.exception)
+        self.assertIn("模型返回了空内容", msg)
+        self.assertIn("finish_reason=length", msg)
+        self.assertIn("Max Tokens", msg)
+
+        _ChatHandler.records = []
+        stream_provider = self.make_provider("length_always_sse", max_tokens=2048)
+        with self.assertRaises(ProviderError) as caught_stream:
+            stream_provider.stream_complete([{"role": "user", "content": "hi"}])
+        self.assertEqual(len(_ChatHandler.records), 2)
+        msg_stream = str(caught_stream.exception)
+        self.assertIn("模型返回了空内容", msg_stream)
+        self.assertIn("finish_reason=length", msg_stream)
+        self.assertIn("Max Tokens", msg_stream)
+
+    def test_http_400_retry_strips_max_tokens(self):
+        provider = self.make_provider("retry_max_tokens", max_tokens=4096)
+        result = provider.complete_with_reasoning([{"role": "user", "content": "hi"}])
+        self.assertEqual(result.content, "max_tokens兼容成功")
+        self.assertEqual(len(_ChatHandler.records), 2)
+        self.assertEqual(_ChatHandler.records[0]["payload"]["max_tokens"], 4096)
+        self.assertNotIn("max_tokens", _ChatHandler.records[1]["payload"])
+
+    def test_sse_inline_error_raises(self):
+        provider = self.make_provider("sse_inline_error")
+        with self.assertRaises(ProviderError) as caught:
+            provider.stream_complete([{"role": "user", "content": "hi"}])
+        self.assertIn("upstream overloaded", str(caught.exception))
+
+    def test_reasoning_deduplication_preserves_distinct(self):
+        provider = self.make_provider("dedup_reasoning_json")
+        result = provider.complete_with_reasoning([{"role": "user", "content": "hi"}])
+        self.assertEqual(result.reasoning, "相同思考")
+
+        stream_provider = self.make_provider("dedup_reasoning_sse")
+        chunks: list[str] = []
+        stream_result = stream_provider.stream_complete(
+            [{"role": "user", "content": "hi"}],
+            on_reasoning=chunks.append,
+        )
+        self.assertEqual(stream_result.reasoning, "相同片段")
+        self.assertEqual("".join(chunks), "相同片段")
+
+    def test_finish_reason_length_propagates_warnings(self):
+        from zhproof.ai.pipeline import ProofreadPipeline
+        from zhproof.ai.types import Block
+
+        class _TruncatedProofProvider:
+            id = "truncated"
+
+            def complete_with_reasoning(self, messages, *, overrides=None):
+                return CompletionResult(
+                    content="<p0>测试句子。</p0>",
+                    reasoning="思考",
+                    finish_reason="length",
+                )
+
+        res = ProofreadPipeline().check(
+            [Block(index=0, text="测试句子。")],
+            _TruncatedProofProvider(),
+            options={"request_notes": False},
+        )
+        self.assertTrue(
+            any("finish_reason=length" in w for w in res["warnings"]),
+            res["warnings"],
+        )
+
     def test_mock_provider_inherits_reasoning_and_stream(self):
         provider = MockProvider({"id": "mock", "type": "mock"})
         messages = [{"role": "user", "content": "<p0>既使这样。</p0>"}]
@@ -779,16 +1037,15 @@ class ConfigTests(unittest.TestCase):
                 "headers": {},
             },
         )
-        self.assertEqual(BUILTIN_CONFIG["review"], {"nursing_skill_dir": ""})
         # 原有字段保持兼容。
         self.assertEqual(provider["chat_path"], "/chat/completions")
         self.assertEqual(provider["models_path"], "/models")
         self.assertEqual(provider["model"], "gpt-4o-mini")
         self.assertEqual(provider["temperature"], 0.0)
-        self.assertEqual(provider["max_tokens"], 8192)
+        self.assertIsNone(provider["max_tokens"])
         self.assertEqual(provider["timeout_seconds"], 180)
 
-    def test_legacy_config_without_embedding_or_review_has_no_warnings(self):
+    def test_legacy_config_without_embedding_has_no_warnings(self):
         raw = {
             "active_provider": "p1",
             "providers": [
@@ -801,7 +1058,6 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(data["providers"][0]["model"], "m")
         # 静默补齐默认段，getter 可读且包含全部默认键。
         self.assertEqual(data["embedding"]["model"], "text-embedding-v3")
-        self.assertEqual(data["review"], {"nursing_skill_dir": ""})
 
         import tempfile
         from pathlib import Path
@@ -812,7 +1068,6 @@ class ConfigTests(unittest.TestCase):
             loaded, load_warnings = load_config(path)
             self.assertEqual(load_warnings, [])
             self.assertEqual(loaded["embedding"]["batch_size"], 16)
-            self.assertEqual(get_review_config(loaded), {"nursing_skill_dir": ""})
             # 缺失段在 getter 中同样使用默认值。
             self.assertEqual(
                 get_embedding_config({"providers": raw["providers"], "active_provider": "p1"})["model"],
@@ -907,7 +1162,7 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(emb["base_url"], "")
         self.assertEqual(emb["api_key"], "")
 
-    def test_update_and_review_config_helpers(self):
+    def test_update_embedding_config_helper(self):
         data = {"providers": [{"id": "mock", "type": "mock"}], "active_provider": "mock"}
         snapshot = copy.deepcopy(data)
         updated = update_embedding_config(
@@ -923,15 +1178,6 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(again["embedding"]["batch_size"], 4)
         self.assertEqual(again["embedding"]["dimensions"], 256)
         self.assertEqual(updated["embedding"]["dimensions"], None)
-
-        self.assertEqual(get_review_config(data), {"nursing_skill_dir": ""})
-        self.assertEqual(
-            get_review_config({"review": {"nursing_skill_dir": "D:/skills/nursing"}}),
-            {"nursing_skill_dir": "D:/skills/nursing"},
-        )
-        review_updated = update_review_config(data, {"nursing_skill_dir": "D:/skills/nursing"})
-        self.assertEqual(review_updated["review"], {"nursing_skill_dir": "D:/skills/nursing"})
-        self.assertNotIn("review", data)
 
 
 if __name__ == "__main__":

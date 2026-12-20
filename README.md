@@ -1,11 +1,12 @@
 # zhproof —— 本地自用中文校对工具
 
-一个**离线、零第三方依赖（核心）**的中文校对小工具：检测错别字、标点误用、常见搭配/冗余/语法/数量表述问题，并支持通过自定义词库（专业术语 + 白名单）避免误报。
+一个**离线、零第三方依赖（核心）**的中文校对小工具：检测错别字、标点误用、常见搭配/冗余/语法/数量用法问题，并支持通过自定义词库（专业术语 + 白名单）避免误报。
 
 - 核心只用 Python 标准库；读取 `.docx` 时才需要可选的 `python-docx`。
 - 规则与词库都在本地，可解释、可修改；默认不联网。
 - 新增 **AI 校对 + WPS 加载项 MVP**：在 WPS 任务窗格中校对选中/全文，逐项预览、接受修改，支持高亮与修订模式，可接入 OpenAI 兼容服务或 ACP 代理（如 OpenCode）。
 - **当前范围仅 WPS 文字（Word）校对，不包含 Excel 校对**。
+- **当前版本 v0.5.0（纯净通用版）**：仅提供面向一般学术论文与专业文档的通用科学性审校，不含任何特定学科或期刊专属模板与专属配置项。
 - AI 段内 diff 使用 Google Diff Match Patch（DMP，Apache-2.0，源码内嵌于 `zhproof/ai/_dmp.py`），并保留规则引擎作为离线回退。
 - 输出终端报告或 JSON；可将高置信修正写入新文件（默认不覆盖原文件）。
 - 支持从标准输入读取，方便与剪贴板/编辑器/批处理脚本配合。
@@ -55,17 +56,30 @@ python -X utf8 -m zhproof check 你的文档.docx
 
 未安装 `python-docx` 时，`.txt` / `.md` 仍可正常使用；`.docx` 会给出明确的安装提示。
 
-## v0.4.0 升级亮点（期刊校对工作台）
+## v0.5.0 升级亮点（纯净通用版）
 
-基于 v0.3.0 演进，融合了深度思考流式输出、WPS 批注呈现 + 默认修订留痕、自定义提示词与本地 RAG 知识库，以及 `nursing-manuscript-annotation` v1.2.0 科学性审校流程：
+zhproof v0.5.0 为**纯净通用版**：仅保留面向一般学术论文、研究报告、技术方案与专业文档的通用科学性审校（`general`）。`providers.json` 不再包含任何审校专属配置段；审校配置读写接口与专属学科审校接口已移除；`/review/modes` 仅返回 `general` 档案。
 
-- **默认开启 WPS 修订留痕 + 批注呈现**：任务窗格默认勾选「修订留痕应用」与「自动以批注呈现」。扫描完成后先以 `【zhproof #N｜类别】` 临时批注标注问题；点击卡片「应用」默认以 `doc.TrackRevisions = true` 写入并自动删除该条临时批注（清除校对批注绝不误删作者或审稿专家批注）。
-- **按「接受所有修订」视图提取正文**：`zhproof/docx_accepted.py` 与 `zhproof/textio.py` 解析 `.docx` 时保留 `<w:ins>`/`<w:moveTo>`、剔除 `<w:del>`/`<w:moveFrom>`，还原自动编号、`gridSpan`/`vMerge` 合并单元格、`m:oMath` 及 Symbol 符号（`χ²`/`±`）；WPS 实时读取同样带删除修订剥离守卫（`u16_map` 映射精确回写）。
-- **深度思考 + SSE 流式输出**：`zhproof/ai/providers.py` 支持 `deepseek`/`dashscope`/`openai`/`openrouter` 方言自动识别、`<think>...</think>` 与 `reasoning_content` 流式拆分、动态超时（最高 900s）与 HTTP 400 自动去参重试；`POST /check/stream` 实时推送思考过程与分块进度。
-- **自定义提示词 + 全文语境 + 可选二次复核**：`~/.zhproof/prompts.json` 支持「勾选模式 / 自定义提示词模式」双模式，默认内置「期刊论文全文语境校对」预设（始终保留不可变更的 `<pN>` 与内联对象占位符协议），默认单次全文上下文上限 `24000` 字，并可选开启 Evaluator 二次复核。
-- **本地 RAG 知识库（OpenAI 兼容 Embedding）**：基于 SQLite FTS5 + `numpy` 余弦相似度（零原生 DLL 风险），支持 `.docx`/`.pdf`/`.txt`/`.md` 导入与混合检索；Embedding 接口支持任意 OpenAI 兼容网关（如通义千问 `text-embedding-v3`，配置示例见 `config/providers.example.json`），未配置 Embedding 时自动回退为中文词法检索。
-- **科学性审校 Tab（可选接入外部审校技能）**：支持热加载本地审校技能目录（缺失时自动使用内置通用医学期刊规则摘要），执行「LLM 审计计划 → `scipy` 确定性统计复算与全接受文本检索 → 结构化报告与只读批注」流程，支持一键写入 WPS 批注或无损导出 `<原文件名>_批注版.docx`。
-- **v0.4.1 通用化增强**：内置 GB/T 7714 参考文献英文标点豁免（避免误改刊名与参考文献符号）、AI 修改理由强制 ≤20 字简明输出与智能回退、WPS 故事区上下文锚定定位（免疫未接受删除修订及连续批注引发的坐标漂移）。
+### 通用科学性审校（General Scientific Review）
+
+- **固定五个审校维度**：逻辑严密性、论点与论据一致性、数据与事实表述准确性、前后矛盾、通用学术规范；只找问题，不改写原文、不润色、不打分，不输出纯错别字、标点或排版微调。
+- **四种文档类型**：`academic_paper`（通用学术论文，默认）、`research_report`（研究报告 / 白皮书）、`technical_doc`（技术方案 / 专业文档）、`thesis_review`（学位论文 / 文献综述）；可在请求中通过 `doc_type` 指定，也可在构造 `GeneralScientificReviewAgent(doc_type=...)` 时设定，`review(..., doc_type=...)` 传入时优先覆盖。
+- **三阶段流程**：① LLM 通读全文，输出统计复算任务、全文检索词与初步发现（JSON）；② 确定性门禁——`scipy` 统计复算（行合计与百分比、t 检验、ANOVA、χ² / Yates / Fisher、秩和、P 值一致性等）、全接受文本检索（反幻觉核对“未提及 / 缺失”）、表号 / 图号 / 缩略语一致性预检；③ 依据核验报告合成固定五类 Markdown 意见与只读结构化批注（`fixable=false`、`comment_only=true`）。
+- **覆盖范围与局限透明**：返回 `coverage`（`source_sha256`、段落 / 表格 / 脚注 / 字符数、修订状态、已审读范围与未覆盖边界）与 `limitations`（未联网核验外部参考文献、未附原始数据集、未 OCR 图片内文字、WPS 实时块无脚注区等真实边界）。
+- **批注锚定预检**：为每条批注计算 `fingerprint` 去重并标注 `anchor_status`（`exact` / `target` / `global` / `fallback`），汇总为 `technical_gate`；定位失败不会中断审校，仍保留只读意见供人工核对。
+- **审校入口**：`GET /review/modes`（仅 `general`）、`POST /review/stream`（省略 `mode` / `review_mode` 或传 `general` 时执行通用审校，其他值返回 HTTP 400）、`POST /review/general/stream`（推荐）、`POST /review/export-comments`（导出 `<原文件名>_批注版.docx`）。
+
+### 校对体验与通用能力
+
+- **供应商预设 + 模型发现**：`GET /providers/presets` 返回内置厂商预设（DeepSeek、通义千问、Kimi、智谱、火山方舟等），`POST /providers/models` 通过 `/models` 接口拉取可用模型；API Key 建议用 `api_key_env` 环境变量注入。示例配置见 `config/providers.example.json`。
+- **深度思考 + SSE 流式输出**：`zhproof/ai/providers.py` 支持 `deepseek` / `dashscope` / `openai` / `openrouter` 方言自动识别、`<think>...</think>` 与 `reasoning_content` 流式拆分、动态超时（最高 900s）与 HTTP 400 自动去参重试；`POST /check/stream` 与审校接口实时推送思考过程与分块进度。
+- **平滑进度条**：校对与科学性审校共用指数缓动进度控制器，依据 `stream_progress` / `chunk_progress` 事件推进并设上限渐近，不越界、不抖动，完成时回到 100%；思考文本批量写入，折叠时不刷新 DOM，展开时一次性补齐。
+- **WPS COM 优化**：文档级对象集合（图片 / 图形 / 链接 / 域 / 修订）一次性缓存并按范围复用；段落定位单遍扫描并缓存；批量操作期间暂停 / 恢复 `ScreenUpdating`，减少 COM 往返；修订写入统一走 `TrackRevisions` 守卫。
+- **默认开启 WPS 修订留痕 + 批注呈现**：任务窗格默认勾选「修订留痕应用」与「自动以批注呈现」。扫描完成后先以 `【zhproof #N｜类别】` 临时批注标注问题；点击「应用」默认以 `doc.TrackRevisions = true` 写入并自动删除该条临时批注（清除校对批注绝不误删作者或审稿专家批注）。
+- **按「接受所有修订」视图提取正文**：`zhproof/docx_accepted.py` 与 `zhproof/textio.py` 解析 `.docx` 时保留 `<w:ins>` / `<w:moveTo>`、剔除 `<w:del>` / `<w:moveFrom>`，还原自动编号、`gridSpan` / `vMerge` 合并单元格、`m:oMath` 及 Symbol 符号（`χ²` / `±`）；WPS 实时读取同样带删除修订剥离守卫（`u16_map` 映射精确回写）。
+- **自定义提示词 + 全文语境**：`~/.zhproof/prompts.json` 支持「勾选模式 / 自定义提示词模式」双模式，默认内置「学术论文全文语境校对」预设（始终保留不可变更的 `<pN>` 与内联对象占位符协议），默认单次全文上下文上限 `24000` 字，并可选开启 Evaluator 二次复核。
+- **本地 RAG 知识库（OpenAI 兼容 Embedding）**：基于 SQLite FTS5 + `numpy` 余弦相似度（零原生 DLL 风险），支持 `.docx` / `.pdf` / `.txt` / `.md` 导入与混合检索；Embedding 接口支持任意 OpenAI 兼容网关（如通义千问 `text-embedding-v3`），未配置 Embedding 时自动回退为中文词法检索。
+- **其他通用化增强**：内置 GB/T 7714 参考文献英文标点豁免（避免误改刊名与参考文献符号）、AI 修改理由强制 ≤20 字简明输出与智能回退、WPS 故事区上下文锚定定位（免疫未接受删除修订及连续批注引发的坐标漂移）。
 
 ## AI 校对 + WPS 加载项（MVP）
 
@@ -86,6 +100,17 @@ npx wpsjs debug
 - 供应商支持：`mock`（离线规则引擎）、`openai_compatible`（OpenAI 兼容 API）、`acp_stdio`（如 `opencode acp`）。
 - OpenAI Key 建议用环境变量（`api_key_env`），不要把密钥写进共享文件。
 - 详细配置、API 格式、安全提示见 [docs/WPS-AI-MVP.md](docs/WPS-AI-MVP.md)。
+
+### 本地 API 端点（v0.5.0）
+
+- 服务与能力：`GET /health`、`GET /`（服务信息与端点清单）
+- 供应商与模型：`GET /providers`、`GET /providers/presets`、`POST /providers/save`、`POST /providers/delete`、`POST /providers/active`、`POST /providers/test`、`POST /providers/models`
+- 提示词：`GET /prompts`、`POST /prompts/save`、`POST /prompts/delete`、`DELETE /prompts/<id>`
+- Embedding 与知识库：`GET /embedding/config`、`POST /embedding/save`、`POST /embedding/test`、`GET /kb`、`POST /kb/create`、`POST /kb/delete`、`POST /kb/import`、`POST /kb/query`、`POST /kb/reindex`
+- 校对与文档：`POST /check`、`POST /check/stream`、`POST /docx/extract`、`GET /rules`
+- 通用科学性审校：`GET /review/modes`、`POST /review/stream`、`POST /review/general/stream`、`POST /review/export-comments`
+
+`GET /review/modes` 仅返回 `general` 档案；`POST /review/stream` 未传 `mode` / `review_mode` 或传 `general` 时执行通用科学性审校，传其他值返回 HTTP 400 与“当前仅支持 general（通用科学性审校）”。服务不再提供审校配置读写接口与任何专属学科审校接口；`CAPABILITIES` 为 `sse, thinking, rag, accepted_docx, provider_presets, list_models, general_review`。
 
 ## 常用命令
 
@@ -148,7 +173,7 @@ WPS,term,word,,产品名
 
 ## 规则概览
 
-| 类别 | 内容 | 数量（v0.1.0） |
+| 类别 | 内容 | 数量 |
 |---|---|---|
 | 错别字 | 音近/形近误写词表、连续重复字、「的/得」补语启发式 | 词表 124 条 + 2 类启发式规则 |
 | 标点符号 | 中文语境半角标点、重复标点、省略号、破折号、引号、括号配对、空格、全角英数、范围号 | 18 条 |
@@ -169,14 +194,14 @@ python -X utf8 -m zhproof rules
 python -m unittest discover -s tests -t . -v
 ```
 
-共 57 个用例（规则/CLI 34 个 + AI/服务 23 个；未安装 `python-docx` 时 docx 用例自动跳过）。WPS 加载项的纯函数测试：
+用例覆盖规则/CLI、AI/服务、通用科学性审校与统计复算（未安装 `python-docx` 时 docx 用例自动跳过）。WPS 加载项的纯函数测试：
 
 ```powershell
 cd wps-addin
 npm test
 ```
 
-测试覆盖规则命中、误报防护、词库豁免、修正、CLI、txt/docx 抽取、OpenAI 兼容 provider、ACP stdio provider、DMP 段内 diff、AI 校对流水线、本地 HTTP 服务，以及 WPS 加载项的表格 `table_list`、页眉过滤、内联对象占位符、对象保护、撤销操作与单条应用偏移重映射。当前 WPS 集成只覆盖文字（Word），不含 Excel。
+测试覆盖规则命中、误报防护、词库豁免、修正、CLI、txt/docx 抽取、OpenAI 兼容 provider、ACP stdio provider、DMP 段内 diff、AI 校对流水线、本地 HTTP 服务、通用科学性审校三阶段流程与确定性统计复算，以及 WPS 加载项的表格 `table_list`、页眉过滤、内联对象占位符、对象保护、撤销操作、单条应用偏移重映射与对象扫描缓存。当前 WPS 集成只覆盖文字（Word），不含 Excel。
 
 ## 目录结构
 
@@ -190,14 +215,17 @@ zh-proofreader/
 │   ├── fixer.py           # 只读式自动修正
 │   ├── report.py          # 文本 / JSON 报告
 │   ├── textio.py          # txt/md/docx 文本抽取
-│   ├── server.py          # 本地 HTTP 服务（AI 校对 API）
-│   ├── ai/                # provider（Mock/OpenAI 兼容/ACP）、流水线、diff
+│   ├── docx_accepted.py   # 按「接受所有修订」视图提取 .docx 正文 / 表格 / 脚注
+│   ├── docx_comments.py   # 将只读批注写入 .docx
+│   ├── server.py          # 本地 HTTP/SSE 服务（AI 校对 API + 通用科学性审校）
+│   ├── ai/                # provider（Mock/OpenAI 兼容/ACP）、预设目录、流水线、diff
+│   ├── review/            # 通用科学性审校：general_agent / stats_verifier / common / profiles
 │   ├── data/              # 内置错字词表、上下文规则、内置白名单
 │   └── rules/             # 标点、错别字、正则规则实现
 ├── wps-addin/             # WPS JS 加载项（任务窗格/功能区/文档操作）
 ├── config/                # provider 配置示例
 ├── examples/              # 演示文本、示例用户词库
-├── tests/                 # 57 个 unittest 用例（含 AI/服务）
+├── tests/                 # unittest 用例（规则 / AI / 服务 / 通用科学性审校）
 ├── docs/
 │   ├── WPS-AI-MVP.md       # AI + WPS 加载项说明
 │   ├── WPS边界实现.md      # 表格/内联对象/页眉边界规则实现
@@ -207,9 +235,9 @@ zh-proofreader/
 
 ## 已实现 / 未实现
 
-已实现：错别字、标点、常见搭配/冗余/语法/数量问题检测；txt/md/docx 读取；自定义词库导入/维护；文本/JSON 报告；保守自动修正；标准输入；**AI 校对本地服务；`/rules` 规则枚举 API；DMP 段内 diff；WPS 文字加载项任务窗格；选区/全文校对；表格按 `table_list` 逐单元格处理；页眉/页脚跳过；图片/链接等内联对象用显式占位符并禁止自动应用；高亮预览、逐项/全部应用、撤销上次应用、修订模式与接受/拒绝修订；Mock/OpenAI 兼容/ACP provider**。当前范围仅 Word，不含 Excel。
+已实现：错别字、标点、常见搭配/冗余/语法/数量问题检测；txt/md/docx 读取；自定义词库导入/维护；文本/JSON 报告；保守自动修正；标准输入；**AI 校对本地服务；`/rules` 规则枚举 API；DMP 段内 diff；WPS 文字加载项任务窗格；选区/全文校对；表格按 `table_list` 逐单元格处理；页眉/页脚跳过；图片/链接等内联对象用显式占位符并禁止自动应用；高亮预览、逐项/全部应用、撤销上次应用、修订模式与接受/拒绝修订；Mock/OpenAI 兼容/ACP provider；SSE 流式输出与思考过程；供应商预设与模型发现；本地 RAG 知识库；WPS 修订留痕与批注呈现；通用科学性审校（五维度、四类文档、确定性统计复算 / 全文检索 / 一致性预检、覆盖范围与局限、批注锚定预检、批注版导出）**。当前范围仅 Word，不含 Excel。
 
-未实现（扩展方向）：流式响应、脚注/批注/文本框/Shape/OLE/SmartArt 的独立锚点、AI 原因异步生成、结构化术语库 UI、大词库检索注入、WPS 发布签名、Word/LibreOffice 加载项适配。详见 [docs/WPS-AI-MVP.md](docs/WPS-AI-MVP.md)。
+未实现（扩展方向）：脚注/批注/文本框/Shape/OLE/SmartArt 的独立锚点、AI 原因异步生成、结构化术语库 UI、大词库检索注入、WPS 发布签名、Word/LibreOffice 加载项适配。详见 [docs/WPS-AI-MVP.md](docs/WPS-AI-MVP.md)。
 
 ## WPS 集成
 
@@ -225,7 +253,7 @@ npm.cmd run build
 npm.cmd run install-local
 ```
 
-脚本会复制 `dist` 和 `wpsjsrpcsdk.js` 到 `%APPDATA%\kingsoft\wps\jsaddons\zhproof_0.4.0`，并把 `publish.xml` 改为离线 `<jsplugin>`。重启 WPS 后，功能区出现“校对助手” → “打开校对面板”。如果仍不显示，先完全退出 WPS（包括后台 wps.exe），再启动。
+脚本会复制 `dist` 和 `wpsjsrpcsdk.js` 到 `%APPDATA%\kingsoft\wps\jsaddons\zhproof_0.5.0`，并把 `publish.xml` 改为离线 `<jsplugin>`。重启 WPS 后，功能区出现“校对助手” → “打开校对面板”。如果仍不显示，先完全退出 WPS（包括后台 wps.exe），再启动。
 
 路线：
 

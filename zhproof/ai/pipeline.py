@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 import unicodedata
 from typing import Any, Iterable
 
@@ -448,8 +449,26 @@ def _call_stream(
     messages: list[dict[str, str]],
     on_reasoning: Any,
     overrides: dict[str, Any] | None,
+    on_content: Any = None,
 ) -> Any:
     attempts: list[Any] = []
+    if on_content is not None and overrides:
+        attempts.append(
+            lambda: fn(
+                messages,
+                on_reasoning=on_reasoning,
+                on_content=on_content,
+                overrides=overrides,
+            )
+        )
+    if on_content is not None:
+        attempts.append(
+            lambda: fn(
+                messages,
+                on_reasoning=on_reasoning,
+                on_content=on_content,
+            )
+        )
     if overrides:
         attempts.append(lambda: fn(messages, on_reasoning=on_reasoning, overrides=overrides))
     attempts.append(lambda: fn(messages, on_reasoning=on_reasoning))
@@ -499,6 +518,21 @@ def _call_complete(
     raise last if last is not None else TypeError("complete 调用失败")
 
 
+def _record_result_meta(result: Any, meta_out: dict[str, Any] | None) -> None:
+    if meta_out is None or result is None:
+        return
+    if isinstance(result, dict):
+        finish_reason = result.get("finish_reason")
+        usage = result.get("usage")
+    else:
+        finish_reason = getattr(result, "finish_reason", None)
+        usage = getattr(result, "usage", None)
+    if finish_reason:
+        meta_out["finish_reason"] = str(finish_reason).strip()
+    if isinstance(usage, dict):
+        meta_out["usage"] = dict(usage)
+
+
 def _call_model(
     provider: Any,
     messages: list[dict[str, str]],
@@ -506,12 +540,37 @@ def _call_model(
     on_event: Any = None,
     chunk_index: int = 0,
     overrides: dict[str, Any] | None = None,
+    meta_out: dict[str, Any] | None = None,
+    expected_chars: int = 0,
+    total_chunks: int = 1,
 ) -> tuple[str, str]:
     """统一 Provider 调用：优先流式（需要 on_event），再 complete_with_reasoning，最后 complete。"""
     overrides = overrides or None
     stream_fn = getattr(provider, "stream_complete", None)
     if on_event is not None and callable(stream_fn):
         emitted: list[str] = []
+        progress_state = {
+            "phase": "",
+            "last_emit": 0.0,
+            "content_chars": 0,
+        }
+        denom = float(max(expected_chars, 1))
+
+        def emit_stream_progress(phase: str, *, ratio: float | None = None, min_interval: float = 0.35) -> None:
+            now = time.monotonic()
+            phase_changed = phase != progress_state["phase"]
+            if not phase_changed and (now - progress_state["last_emit"]) < min_interval:
+                return
+            progress_state["phase"] = phase
+            progress_state["last_emit"] = now
+            payload: dict[str, Any] = {
+                "phase": phase,
+                "chunk_index": chunk_index,
+                "chunk_total": total_chunks,
+            }
+            if ratio is not None:
+                payload["ratio"] = round(min(0.98, max(0.0, ratio)), 3)
+            _emit(on_event, "stream_progress", payload)
 
         def on_reasoning(delta: str) -> None:
             if not delta:
@@ -519,12 +578,30 @@ def _call_model(
             text = str(delta)
             emitted.append(text)
             _emit(on_event, "thinking", {"text": text, "chunk_index": chunk_index})
+            emit_stream_progress("thinking", min_interval=0.5)
+
+        def on_content(delta: str) -> None:
+            if not delta:
+                return
+            progress_state["content_chars"] += len(str(delta))
+            emit_stream_progress(
+                "generating",
+                ratio=progress_state["content_chars"] / denom,
+                min_interval=0.35,
+            )
 
         try:
-            result = _call_stream(stream_fn, messages, on_reasoning, overrides)
+            result = _call_stream(
+                stream_fn,
+                messages,
+                on_reasoning,
+                overrides,
+                on_content=on_content,
+            )
         except TypeError:
             result = None
         if result is not None:
+            _record_result_meta(result, meta_out)
             content, reasoning = _result_parts(result)
             streamed = "".join(emitted)
             if not streamed and reasoning:
@@ -535,6 +612,7 @@ def _call_model(
     if callable(reasoning_fn):
         result = _call_with_reasoning(reasoning_fn, messages, overrides)
         if result is not None:
+            _record_result_meta(result, meta_out)
             content, reasoning = _result_parts(result)
             if on_event is not None and reasoning:
                 _emit(on_event, "thinking", {"text": reasoning, "chunk_index": chunk_index})
@@ -670,6 +748,15 @@ class ProofreadPipeline:
             if value not in (None, ""):
                 overrides[key] = value
 
+        _emit(
+            on_event,
+            "stream_progress",
+            {
+                "phase": "rules_done",
+                "chunk_index": 0,
+                "chunk_total": total_chunks,
+            },
+        )
         raw_kb_ids = options.get("kb_ids")
         kb_ids = [str(kid) for kid in (raw_kb_ids or []) if str(kid).strip()] if isinstance(
             raw_kb_ids, (list, tuple, set)
@@ -776,13 +863,30 @@ class ProofreadPipeline:
                     context_prefix=prev_chunk[-2:] if prev_chunk else None,
                     request_notes=request_notes,
                 )
+                _emit(
+                    on_event,
+                    "stream_progress",
+                    {
+                        "phase": "chunk_start",
+                        "chunk_index": chunk_index,
+                        "chunk_total": total_chunks,
+                    },
+                )
+                chunk_meta: dict[str, Any] = {}
                 corrected, chunk_reasoning = _call_model(
                     provider,
                     messages,
                     on_event=on_event,
                     chunk_index=chunk_index,
                     overrides=overrides,
+                    meta_out=chunk_meta,
+                    expected_chars=sum(len(block.text) for block in chunk),
+                    total_chunks=total_chunks,
                 )
+                if chunk_meta.get("finish_reason") == "length":
+                    warnings.append(
+                        f"第 {chunk_index + 1} 分片模型输出触及长度上限（finish_reason=length），后半段可能被截断；建议在设置中将 Max Tokens 留空或调大。"
+                    )
                 if chunk_reasoning:
                     reasoning_parts.append(chunk_reasoning)
 
@@ -839,6 +943,15 @@ class ProofreadPipeline:
             warnings.append(f"AI 校对失败，已仅返回规则结果：{exc}")
 
         if options.get("enable_evaluator") and ai_items:
+            _emit(
+                on_event,
+                "stream_progress",
+                {
+                    "phase": "evaluating",
+                    "chunk_index": total_chunks,
+                    "chunk_total": total_chunks,
+                },
+            )
             eval_provider = evaluator_provider or provider
             try:
                 eval_messages = build_evaluator_messages(

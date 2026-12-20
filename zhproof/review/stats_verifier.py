@@ -1,11 +1,10 @@
-"""护理类期刊统计学确定性复算（nursing-manuscript-annotation v1.2.0 的进程内库移植）。
+"""通用统计学确定性复算模块（供科学性审校使用）。
 
-来源：``nursing-manuscript-annotation/scripts/verify_stats.py``。
-保持同一套计算与判定口径（``scipy.stats`` / ``numpy``），但不启动子进程、不读写
+保持统一的计算与判定口径（``scipy.stats`` / ``numpy``），不启动子进程、不读写
 JSON 文件，供 ``zhproof.review`` 在进程内直接调用。
 
 对外接口：
-  - :func:`verify_row_sum`     计数资料行/列合计、逐项百分比与总率
+  - :func:`verify_row_sum`     计数资料行/列合计、逐项百分比与合计率
   - :func:`verify_t_ind`       两独立样本 Student t / Welch t（含舍入容差）
   - :func:`verify_anova`       单因素方差分析 F / P
   - :func:`verify_chi2_2x2`    四格表 Pearson χ² / Yates 校正 / Fisher 确切概率
@@ -15,8 +14,7 @@ JSON 文件，供 ``zhproof.review`` 在进程内直接调用。
   - :func:`verify_p_check`     由统计量与自由度反算 P 值并核对一致性
   - :func:`run_stats_batch`    批量执行，单项出错不影响整批
 
-所有判定口径与 ``verify_stats.py`` 一致；在此基础上只增加了输入校验、清晰的
-错误信息，以及四格表校正方法导致的“结论反转”标记。
+在此基础上包含输入校验、清晰的错误信息，以及四格表校正方法导致的“结论反转”标记。
 """
 
 from __future__ import annotations
@@ -51,7 +49,7 @@ _MISSING = object()
 
 
 def _round_half_up(val: float, decimals: int = 2) -> float:
-    """四舍五入（与技能脚本一致，避免二进制浮点的 banker's rounding 偏差）。"""
+    """四舍五入（采用统一的 half-up 口径，避免二进制浮点的 banker's rounding 偏差）。"""
     q = Decimal(10) ** (-decimals)
     return float(Decimal(str(val)).quantize(q, rounding=ROUND_HALF_UP))
 
@@ -130,7 +128,7 @@ def _parse_p_expr(p_expr: Any) -> tuple[str, float] | None:
 
 
 def _check_p_consistency(calc_p: float, reported_p: Any) -> dict[str, Any]:
-    """核对复算 P 值与稿件报告 P 值是否一致（与技能脚本完全一致的口径）。"""
+    """核对复算 P 值与稿件报告 P 值是否一致。"""
     if reported_p is None:
         return {"checked": False}
     parsed = _parse_p_expr(reported_p)
@@ -150,7 +148,7 @@ def _check_p_consistency(calc_p: float, reported_p: Any) -> dict[str, Any]:
     elif op == "=":
         if rep_val == 0.0:
             consistent = calc_p < 0.0005
-            note = "表内写 P=0.000，按医学期刊惯例对应 P<0.0005（规范应写作 P<0.001）"
+            note = "表内写 P=0.000，按统计学常见报告惯例对应 P<0.0005（规范应写作 P<0.001）"
         else:
             consistent = abs(calc_p - rep_val) <= 0.005
     return {
@@ -184,7 +182,7 @@ def _significance_flip(calc_p: float, reported_p: Any) -> str | None:
 
 
 # ---------------------------------------------------------------------------
-# 计数资料：行合计 / 百分比 / 总率
+# 计数资料：行合计 / 百分比 / 合计率
 # ---------------------------------------------------------------------------
 
 
@@ -198,38 +196,38 @@ def verify_row_sum(
     total_indices: Sequence[int] | None = None,
     reported_total_pct: float | None = None,
 ) -> dict[str, Any]:
-    """核验例数合计、逐项百分比（两位小数）及总有效率/总满意度。
+    """核验计数合计、逐项百分比（两位小数）及合计率。
 
     参数
     ----
     counts:
-        各分项例数（按分项顺序；也接受 ``{分项名: 例数}`` 映射）。
+        各分项频数（按分项顺序；也接受 ``{分项名: 频数}`` 映射）。
     n:
         本组样本量，必须大于 0。
     reported_pct:
         表内报告的百分比。可以是一个标量，也可以是逐项百分比列表（等价于
         ``reported_pcts``）。标量的语义按以下优先级判定：
 
-        1. 提供了 ``positive_count`` 时，它是“阳性合计（如满意及以上/有效）”
-           对应的总率；
-        2. 提供了 ``total_indices`` 时，它是这些分项合计后的总率；
+        1. 提供了 ``positive_count`` 时，它是“目标子集（如某等级及以上）”
+           对应的合计率；
+        2. 提供了 ``total_indices`` 时，它是这些分项合计后的合计率；
         3. 只有一个分项时，它是该分项的百分比；
-        4. 其余情况（多个分项、无其他提示）视为“所有分项合计”的总率。
+        4. 其余情况（多个分项、无其他提示）视为“所有分项合计”的合计率。
 
         多分项逐项核对请使用列表或 ``reported_pcts``。
     positive_count:
-        表内“满意及以上/有效/阳性”合计例数。给出后额外核对
-        ``positive_count / n`` 是否等于 ``reported_pct``，以及该例数是否不超过
+        表内“目标子集（如某等级及以上）”的合计频数。给出后额外核对
+        ``positive_count / n`` 是否等于 ``reported_pct``，以及该频数是否不超过
         ``n``；若同时给了 ``total_indices``，还会核对其是否等于这些分项之和。
     reported_pcts:
         与 ``counts`` 对齐的逐项报告百分比列表。
     total_indices:
-        计入“总率”的分项下标（0 基），与 ``reported_total_pct`` 配合使用。
+        计入“合计率”的分项下标（0 基），与 ``reported_total_pct`` 配合使用。
     reported_total_pct:
-        表内报告的总率。
+        表内报告的合计率。
 
     返回 ``verdict`` 为 ``MATCH`` / ``MISMATCH``。其中 ``pct_checks``、
-    ``total_rate_check`` 与技能脚本 ``run_row_sum`` 的字段保持一致。
+    ``total_rate_check`` 与 ``run_row_sum`` 的字段保持一致。
     """
     if isinstance(counts, Mapping):
         counts = list(counts.values())
@@ -279,7 +277,7 @@ def verify_row_sum(
     # 标量 reported_pct 的路由（见 docstring）。
     if scalar_reported is not None:
         if positive_val is not None:
-            pass  # 作为阳性率 reported_pct 使用
+            pass  # 作为目标子集率 reported_pct 使用
         elif total_idx is not None:
             if reported_total is None:
                 reported_total = scalar_reported
@@ -408,7 +406,7 @@ def verify_t_ind(
 ) -> dict[str, Any]:
     """由两组 n、均数、标准差反算 Student t 与 Welch t。
 
-    判定口径与技能脚本 ``run_ttest`` 一致：若报告 t 与 Student t 之差 <= 0.05
+    判定口径与 ``run_ttest`` 一致：若报告 t 与 Student t 之差 <= 0.05
     或落在两位小数舍入边界内，判 ``MATCH``；Student 不符但 Welch 相符判
     ``MATCH_WELCH``；否则 ``MISMATCH``。报告 P 与对应复算 P 不一致时判
     ``P_MISMATCH``；跨过 0.05 临界线时附 ``significance_flip``。
@@ -542,7 +540,7 @@ def verify_anova(
     df1 = k - 1
     df2 = total_n - k
     if df2 <= 0:
-        raise ValueError("ANOVA 各组样本量之和必须大于组数（每组至少 2 例才能估计组内方差）")
+        raise ValueError("ANOVA 各组样本量之和必须大于组数（每组至少 2 个观测值才能估计组内方差）")
 
     grand_mean = sum(g[0] * g[1] for g in normalized) / total_n
     ssb = sum(g[0] * ((g[1] - grand_mean) ** 2) for g in normalized)
@@ -598,7 +596,7 @@ def verify_chi2_2x2(
 ) -> dict[str, Any]:
     """四格表 Pearson χ²、Yates 连续性校正 χ²、Fisher 确切概率及方法合规判定。
 
-    方法选择与技能脚本一致：
+    方法选择口径如下：
       - N≥40 且 Tmin≥5：Pearson χ²；
       - N≥40 且 1≤Tmin<5：Yates 连续性校正 χ²；
       - N<40 或 Tmin<1：Fisher 确切概率法。
@@ -611,7 +609,7 @@ def verify_chi2_2x2(
     table = np.array([[cells_int[0], cells_int[1]], [cells_int[2], cells_int[3]]], dtype=np.int64)
     total_n = int(table.sum())
     if total_n <= 0:
-        raise ValueError("四格表总例数必须大于 0")
+        raise ValueError("四格表总样本量必须大于 0")
     row_sums = table.sum(axis=1)
     col_sums = table.sum(axis=0)
     if np.any(row_sums == 0) or np.any(col_sums == 0):
@@ -742,7 +740,7 @@ def verify_chi2_rxc(
         raise ValueError("R×C 列联表每行列数必须一致")
     arr = np.array(rows, dtype=np.int64)
     if int(arr.sum()) <= 0:
-        raise ValueError("R×C 列联表总例数必须大于 0")
+        raise ValueError("R×C 列联表总样本量必须大于 0")
     if np.any(arr.sum(axis=1) == 0) or np.any(arr.sum(axis=0) == 0):
         raise ValueError("R×C 列联表存在合计为 0 的行或列，无法计算 χ²（请核对频数）")
 
@@ -822,11 +820,11 @@ def verify_ranksum(
         ``g1=[1, 1, 1, 2, 3]``（等级值或分数）。
       - **各等级频数**：``verify_ranksum(row1=[18, 12, 2], row2=[10, 14, 8])``，
         或 ``verify_ranksum([18, 12, 2], [10, 14, 8], frequencies=True)``；
-        第 i 个元素是“等级 i”的例数。
+        第 i 个元素是“等级 i”的频数。
 
     按 SPSS 默认口径（同秩校正、不作连续性校正）计算 ``spss_default`` 的 Z 与 P，
-    同时输出带连续性校正的参考值 ``continuity_corrected_ref``（与技能脚本
-    ``run_ranksum`` 的字段一致）。
+    同时输出带连续性校正的参考值 ``continuity_corrected_ref``（与 ``run_ranksum``
+    的字段一致）。
     """
     use_freq = False
     if row1 is not None or row2 is not None:
@@ -854,7 +852,7 @@ def verify_ranksum(
         x2 = np.repeat(np.arange(len(row2_int), dtype=float), row2_int)
         n1, n2 = int(x1.size), int(x2.size)
         if n1 == 0 or n2 == 0:
-            raise ValueError("任一组总例数不得为 0")
+            raise ValueError("任一组总频数不得为 0")
         tie_sum = sum((c1 + c2) ** 3 - (c1 + c2) for c1, c2 in zip(row1_int, row2_int))
         input_mode = "frequencies"
     else:
@@ -862,7 +860,7 @@ def verify_ranksum(
         x2 = np.asarray([_to_float(v, f"g2[{i}]") for i, v in enumerate(b_list)], dtype=float)
         n1, n2 = int(x1.size), int(x2.size)
         if n1 == 0 or n2 == 0:
-            raise ValueError("任一组总例数不得为 0")
+            raise ValueError("任一组总频数不得为 0")
         combined = np.concatenate([x1, x2])
         _, tie_counts = np.unique(combined, return_counts=True)
         tie_sum = sum(int(t) ** 3 - int(t) for t in tie_counts)
@@ -1309,11 +1307,11 @@ def run_stats_batch(tasks: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
     任务形如::
 
-        {"id": "S1", "location": "表1 对照组", "method": "row_sum",
+        {"id": "S1", "location": "表1 A组", "method": "row_sum",
          "counts": [18, 15, 0], "n": 32, "positive_count": 32, "reported_pct": 93.75}
 
     参数既可平铺在任务对象上，也可放在 ``params`` 子对象里；``method`` 同时兼容
-    技能脚本的 ``row-sum`` / ``ttest`` / ``chi2-2x2`` / ``chi2-rc`` / ``ranksum`` /
+    常见方法别名：``row-sum`` / ``ttest`` / ``chi2-2x2`` / ``chi2-rc`` / ``ranksum`` /
     ``p-check`` 等写法。
 
     单项任务参数非法、方法未知或计算失败时，只在该项返回

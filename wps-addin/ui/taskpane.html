@@ -4,26 +4,38 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>zhproof 校对助手</title>
-    <link rel="stylesheet" href="taskpane.css?v=0.4.1">
+    <link rel="stylesheet" href="taskpane.css?v=0.5.0">
 </head>
 <body>
     <header class="app-header">
         <div class="brand-line">
-            <span class="brand-mark">zh</span>
+            <span class="brand-mark" data-icon="brand-logo" data-icon-size="md"></span>
             <span class="brand-name">zhproof 校对助手</span>
-            <span class="version-pill">v0.4.1</span>
+            <span class="version-pill">v0.5.0</span>
         </div>
         <div class="header-meta">
-            <span id="status" class="status">正在连接本地服务…</span>
-            <span id="revisionBadge" class="rev-badge hidden" title="当前文档中的修订数量">修订留痕 · 0 处</span>
+            <span id="status" class="status"><span data-icon="loader-2" data-icon-size="xs" class="zp-spin"></span><span class="status-text">正在连接本地服务…</span></span>
+            <span id="revisionBadge" class="rev-badge hidden" title="当前文档中的修订数量"><span data-icon="git-compare" data-icon-size="xs"></span><span>修订留痕 · 0 处</span></span>
         </div>
     </header>
 
     <nav class="tabs" id="tabBar" role="tablist">
-        <button type="button" class="tab active" data-tab="proof" role="tab">文字校对</button>
-        <button type="button" class="tab" data-tab="science" role="tab">科学性审校</button>
-        <button type="button" class="tab" data-tab="prompts" role="tab">提示词与知识库</button>
-        <button type="button" class="tab" data-tab="settings" role="tab">设置</button>
+        <button type="button" class="tab active" data-tab="proof" role="tab">
+            <span data-icon="file-check" data-icon-size="sm"></span>
+            <span class="tab-label">文字校对</span>
+        </button>
+        <button type="button" class="tab" data-tab="science" role="tab">
+            <span data-icon="microscope" data-icon-size="sm"></span>
+            <span class="tab-label">科学性审校</span>
+        </button>
+        <button type="button" class="tab" data-tab="prompts" role="tab">
+            <span data-icon="book-open" data-icon-size="sm"></span>
+            <span class="tab-label">提示词与知识库</span>
+        </button>
+        <button type="button" class="tab" data-tab="settings" role="tab">
+            <span data-icon="settings" data-icon-size="sm"></span>
+            <span class="tab-label">设置</span>
+        </button>
     </nav>
 
     <main class="tab-content">
@@ -36,11 +48,11 @@
                     <select id="promptSelect"></select>
                 </div>
                 <details id="kbPanel" class="fold">
-                    <summary>知识库增强（RAG） <span id="kbSummary" class="pill muted">未启用</span></summary>
+                    <summary><span data-icon="database" data-icon-size="xs"></span><span>知识库增强（RAG）</span> <span id="kbSummary" class="pill muted">未启用</span></summary>
                     <div id="kbChecks" class="kb-checks">
                         <div class="hint">正在加载知识库…</div>
                     </div>
-                    <button type="button" id="btnReloadKb" class="mini ghost">刷新知识库</button>
+                    <button type="button" id="btnReloadKb" class="mini ghost"><span data-icon="refresh-cw" data-icon-size="xs"></span><span class="btn-label">刷新知识库</span></button>
                 </details>
                 <div class="field-grid cols-2">
                     <div class="field">
@@ -60,21 +72,21 @@
                         </select>
                     </div>
                 </div>
-                <label class="check evaluator-check"><input id="enableEvaluator" type="checkbox"> 二次复核（Evaluator）</label>
+                <label class="check evaluator-check"><input id="enableEvaluator" type="checkbox"> <span data-icon="shield-check" data-icon-size="xs"></span><span>二次复核（Evaluator）</span></label>
                 <details id="requirementsBox" class="fold">
-                    <summary>补充要求（可选）</summary>
+                    <summary><span data-icon="sliders" data-icon-size="xs"></span><span>补充要求（可选）</span></summary>
                     <textarea id="requirements" rows="2" placeholder="例如：只改错别字，不改术语；保留原有引用格式"></textarea>
                 </details>
             </div>
 
             <div class="action-bar">
-                <button type="button" id="btnScanFull" class="primary">校对全文</button>
-                <button type="button" id="btnScanSelection" class="primary outline">校对选中</button>
-                <button type="button" id="btnStop" class="danger-ghost" disabled>停止</button>
+                <button type="button" id="btnScanFull" class="primary"><span data-icon="scan-text" data-icon-size="md"></span><span class="btn-label">校对全文</span></button>
+                <button type="button" id="btnScanSelection" class="primary outline"><span data-icon="text-select" data-icon-size="md"></span><span class="btn-label">校对选中</span></button>
+                <button type="button" id="btnStop" class="danger-ghost" disabled><span data-icon="square" data-icon-size="sm"></span><span class="btn-label">停止</span></button>
             </div>
 
             <div class="card compact workflow-card">
-                <div class="card-title">处理方式</div>
+                <div class="card-title"><span data-icon="git-compare" data-icon-size="sm"></span><span>处理方式</span></div>
                 <div class="switch-row">
                     <label class="check strong"><input id="modeRevision" type="checkbox" checked> 修订留痕应用</label>
                     <label class="check strong"><input id="autoAddComments" type="checkbox" checked> 自动以批注呈现</label>
@@ -83,25 +95,28 @@
             </div>
 
             <div class="toolbar">
-                <button type="button" id="btnAddComments" class="mini">全部加批注</button>
-                <button type="button" id="btnClearComments" class="mini ghost">清除校对批注</button>
-                <button type="button" id="btnPreview" class="mini ghost">预览高亮</button>
-                <button type="button" id="btnClearPreview" class="mini ghost">清除高亮</button>
-                <button type="button" id="btnUndo" class="mini ghost" disabled>撤销上次</button>
+                <button type="button" id="btnAddComments" class="mini"><span data-icon="message-square-plus" data-icon-size="xs"></span><span class="btn-label">全部加批注</span></button>
+                <button type="button" id="btnClearComments" class="mini ghost"><span data-icon="eraser" data-icon-size="xs"></span><span class="btn-label">清除校对批注</span></button>
+                <button type="button" id="btnPreview" class="mini ghost"><span data-icon="highlighter" data-icon-size="xs"></span><span class="btn-label">预览高亮</span></button>
+                <button type="button" id="btnClearPreview" class="mini ghost"><span data-icon="eye-off" data-icon-size="xs"></span><span class="btn-label">清除高亮</span></button>
+                <button type="button" id="btnUndo" class="mini ghost" disabled><span data-icon="undo-2" data-icon-size="xs"></span><span class="btn-label">撤销上次</span></button>
             </div>
 
             <div id="progressWrap" class="progress-wrap hidden">
+                <div class="progress-head">
+                    <span id="progressText" class="progress-text">准备校对…</span>
+                    <span id="progressPct" class="progress-pct">0%</span>
+                </div>
                 <div class="progress-track"><div id="progressBar" class="progress-bar" style="width:0%"></div></div>
-                <div id="progressText" class="progress-text"></div>
             </div>
 
             <details id="thinkingBox" class="fold stream-box hidden">
-                <summary>深度思考过程 <span id="thinkingMeta" class="pill muted">0 字</span></summary>
+                <summary><span data-icon="sparkles" data-icon-size="xs"></span><span>深度思考过程</span></summary>
                 <pre id="thinkingText" class="mono"></pre>
             </details>
 
             <details id="ragRefsBox" class="fold stream-box hidden">
-                <summary>知识库命中参考 <span id="ragRefsCount" class="pill muted">0 条</span></summary>
+                <summary><span data-icon="bookmark" data-icon-size="xs"></span><span>知识库命中参考</span> <span id="ragRefsCount" class="pill muted">0 条</span></summary>
                 <div id="ragRefsList" class="rag-refs"></div>
             </details>
 
@@ -117,10 +132,10 @@
             </div>
 
             <div id="batchRow" class="toolbar hidden">
-                <button type="button" id="btnSelectAll" class="mini ghost">全选</button>
-                <button type="button" id="btnApply" class="mini">应用勾选项</button>
-                <button type="button" id="btnAcceptRevisions" class="mini ghost">接受全部修订</button>
-                <button type="button" id="btnRejectRevisions" class="mini ghost">拒绝全部修订</button>
+                <button type="button" id="btnSelectAll" class="mini ghost"><span data-icon="check-square" data-icon-size="xs"></span><span class="btn-label">全选</span></button>
+                <button type="button" id="btnApply" class="mini"><span data-icon="check-check" data-icon-size="xs"></span><span class="btn-label">应用勾选项</span></button>
+                <button type="button" id="btnAcceptRevisions" class="mini ghost"><span data-icon="check-circle" data-icon-size="xs"></span><span class="btn-label">接受全部修订</span></button>
+                <button type="button" id="btnRejectRevisions" class="mini ghost"><span data-icon="x-circle" data-icon-size="xs"></span><span class="btn-label">拒绝全部修订</span></button>
             </div>
 
             <div id="results" class="results"></div>
@@ -130,8 +145,20 @@
         <section id="tab-science" class="tab-panel" role="tabpanel">
             <div class="card compact">
                 <div class="card-head">
-                    <span class="card-title">当前文档</span>
-                    <button type="button" id="btnScienceRefreshDoc" class="mini ghost">刷新</button>
+                    <span class="card-title"><span data-icon="file-text" data-icon-size="sm"></span><span>当前文档</span></span>
+                    <button type="button" id="btnScienceRefreshDoc" class="mini ghost"><span data-icon="refresh-cw" data-icon-size="xs"></span><span class="btn-label">刷新</span></button>
+                </div>
+                <div id="scienceModeBanner" class="science-mode-banner">
+                    <div class="mode-desc">面向学术论文、研究报告与专业文档，核查逻辑严密性、论点与论据一致性、数据与事实表述准确性、前后矛盾及通用学术规范。</div>
+                    <div id="scienceGeneralOptions" class="science-mode-sub">
+                        <label for="scienceDocType">文档类型</label>
+                        <select id="scienceDocType">
+                            <option value="academic_paper" selected>通用学术论文（默认）</option>
+                            <option value="research_report">研究报告 / 白皮书</option>
+                            <option value="technical_doc">技术方案 / 专业文档</option>
+                            <option value="thesis_review">学位论文 / 文献综述</option>
+                        </select>
+                    </div>
                 </div>
                 <div id="docInfo" class="doc-info">
                     <div class="doc-name">未检测到 WPS 文档会话</div>
@@ -156,33 +183,44 @@
                     </div>
                 </div>
                 <div class="action-bar">
-                    <button type="button" id="btnScienceStart" class="primary">开始科学性审校</button>
-                    <button type="button" id="btnScienceStop" class="danger-ghost" disabled>停止</button>
+                    <button type="button" id="btnScienceStart" class="primary"><span data-icon="sparkles" data-icon-size="sm"></span><span class="btn-label">开始科学性审校</span></button>
+                    <button type="button" id="btnScienceStop" class="danger-ghost" disabled><span data-icon="square" data-icon-size="sm"></span><span class="btn-label">停止</span></button>
                 </div>
-                <div id="scienceStage" class="stage-line">尚未开始 · 仅输出批注，不改动正文</div>
+                <div id="scienceStage" class="stage-line"><span data-icon="info" data-icon-size="xs"></span><span>尚未开始 · 仅输出批注，不改动正文</span></div>
                 <div id="scienceProgressWrap" class="progress-wrap hidden">
-                    <div class="progress-track"><div id="scienceProgressBar" class="progress-bar indeterminate" style="width:35%"></div></div>
+                    <div class="progress-head">
+                        <span id="scienceProgressLabel" class="progress-text">审校进度</span>
+                        <span id="scienceProgressPct" class="progress-pct">0%</span>
+                    </div>
+                    <div class="progress-track"><div id="scienceProgressBar" class="progress-bar" style="width:0%"></div></div>
                 </div>
             </div>
 
             <details id="scienceThinkingBox" class="fold stream-box hidden">
-                <summary>审校思考过程 <span id="scienceThinkingMeta" class="pill muted">0 字</span></summary>
+                <summary><span data-icon="sparkles" data-icon-size="xs"></span><span>审校思考过程</span></summary>
                 <pre id="scienceThinkingText" class="mono"></pre>
             </details>
 
             <details id="scienceVerifyBox" class="fold stream-box hidden">
-                <summary>统计学复算与全文检索日志 <span id="scienceVerifyMeta" class="pill muted">0 条</span></summary>
+                <summary><span data-icon="calculator" data-icon-size="xs"></span><span>统计学复算与全文检索日志</span> <span id="scienceVerifyMeta" class="pill muted">0 条</span></summary>
                 <div id="scienceVerifyList" class="verify-list"></div>
+            </details>
+
+            <details id="scienceCoverageBox" class="fold stream-box science-coverage hidden">
+                <summary><span class="summary-title"><span data-icon="shield-check" data-icon-size="xs"></span><span>审校范围与局限说明</span></span><span id="scienceCoverageMeta" class="pill muted"></span></summary>
+                <div id="scienceCoverageContent" class="coverage-body"></div>
             </details>
 
             <div id="scienceWarnings" class="warnings hidden"></div>
             <div id="scienceSummary" class="summary"></div>
 
             <div id="scienceActionBar" class="toolbar hidden">
-                <button type="button" id="btnScienceWriteAll" class="mini">全部写入WPS批注</button>
-                <button type="button" id="btnScienceExport" class="mini ghost">导出 _批注版.docx</button>
-                <button type="button" id="btnScienceCopy" class="mini ghost">复制修改意见</button>
+                <button type="button" id="btnScienceWriteAll" class="mini"><span data-icon="message-square-plus" data-icon-size="xs"></span><span class="btn-label">全部写入WPS批注</span></button>
+                <button type="button" id="btnScienceExport" class="mini ghost"><span data-icon="download" data-icon-size="xs"></span><span class="btn-label">导出 _批注版.docx</span></button>
+                <button type="button" id="btnScienceCopy" class="mini ghost"><span data-icon="copy" data-icon-size="xs"></span><span class="btn-label">复制修改意见</span></button>
             </div>
+
+            <div id="scienceFilterRow" class="filter-row hidden" role="group" aria-label="审校意见筛选"></div>
 
             <div id="scienceResults" class="results"></div>
         </section>
@@ -191,15 +229,15 @@
         <section id="tab-prompts" class="tab-panel" role="tabpanel">
             <div class="card">
                 <div class="card-head">
-                    <span class="card-title">提示词预设</span>
+                    <span class="card-title"><span data-icon="sparkles" data-icon-size="sm"></span><span>提示词预设</span></span>
                     <span id="presetMeta" class="pill muted"></span>
                 </div>
                 <div class="field-row">
                     <select id="presetEditorSelect"></select>
                 </div>
                 <div class="toolbar">
-                    <button type="button" id="btnPresetNew" class="mini ghost">新建</button>
-                    <button type="button" id="btnPresetDelete" class="mini ghost danger-text">删除</button>
+                    <button type="button" id="btnPresetNew" class="mini ghost"><span data-icon="plus" data-icon-size="xs"></span><span class="btn-label">新建</span></button>
+                    <button type="button" id="btnPresetDelete" class="mini ghost danger-text"><span data-icon="trash-2" data-icon-size="xs"></span><span class="btn-label">删除</span></button>
                 </div>
                 <div class="field-row">
                     <label for="presetName">名称</label>
@@ -226,14 +264,14 @@
                 <label for="presetCustomPrompt" class="block-label">自定义提示词</label>
                 <textarea id="presetCustomPrompt" rows="8" spellcheck="false" placeholder="自定义校对提示词（可选）"></textarea>
                 <div class="toolbar">
-                    <button type="button" id="btnPresetSave" class="mini">保存提示词预设</button>
+                    <button type="button" id="btnPresetSave" class="mini"><span data-icon="save" data-icon-size="xs"></span><span class="btn-label">保存提示词预设</span></button>
                 </div>
             </div>
 
             <div class="card">
                 <div class="card-head">
-                    <span class="card-title">本地 RAG 知识库</span>
-                    <button type="button" id="btnKbRefresh" class="mini ghost">刷新</button>
+                    <span class="card-title"><span data-icon="database" data-icon-size="sm"></span><span>本地 RAG 知识库</span></span>
+                    <button type="button" id="btnKbRefresh" class="mini ghost"><span data-icon="refresh-cw" data-icon-size="xs"></span><span class="btn-label">刷新</span></button>
                 </div>
                 <div id="kbManagerList" class="kb-list">
                     <div class="hint">正在加载知识库…</div>
@@ -242,20 +280,20 @@
             </div>
 
             <details class="card fold-card">
-                <summary>新建知识库</summary>
+                <summary><span data-icon="folder-plus" data-icon-size="sm"></span><span>新建知识库</span></summary>
                 <div class="field-row">
                     <label for="kbName">名称</label>
-                    <input id="kbName" type="text" placeholder="例如：护理期刊规范" spellcheck="false">
+                    <input id="kbName" type="text" placeholder="例如：学术期刊规范" spellcheck="false">
                 </div>
                 <div class="field-row">
                     <label for="kbDesc">描述</label>
                     <input id="kbDesc" type="text" placeholder="可选描述" spellcheck="false">
                 </div>
-                <button type="button" id="btnKbCreate" class="mini">创建</button>
+                <button type="button" id="btnKbCreate" class="mini"><span data-icon="plus" data-icon-size="xs"></span><span class="btn-label">创建</span></button>
             </details>
 
             <details class="card fold-card">
-                <summary>导入知识库</summary>
+                <summary><span data-icon="upload" data-icon-size="sm"></span><span>导入知识库</span></summary>
                 <div class="field-row">
                     <label for="kbImportTarget">目标库</label>
                     <select id="kbImportTarget"></select>
@@ -264,18 +302,18 @@
                     <label for="kbImportPath">文件路径</label>
                     <input id="kbImportPath" type="text" placeholder=".docx / .pdf / .txt / .md 绝对路径" spellcheck="false">
                 </div>
-                <button type="button" id="btnKbImportPath" class="mini">导入文件</button>
+                <button type="button" id="btnKbImportPath" class="mini"><span data-icon="file-plus" data-icon-size="xs"></span><span class="btn-label">导入文件</span></button>
                 <div class="divider"></div>
                 <div class="field-row">
                     <label for="kbSourceName">来源名</label>
                     <input id="kbSourceName" type="text" placeholder="例如：粘贴文本标题" spellcheck="false">
                 </div>
                 <textarea id="kbImportText" rows="4" placeholder="粘贴要入库的文本"></textarea>
-                <button type="button" id="btnKbImportText" class="mini">导入文本</button>
+                <button type="button" id="btnKbImportText" class="mini"><span data-icon="upload" data-icon-size="xs"></span><span class="btn-label">导入文本</span></button>
             </details>
 
             <details class="card fold-card">
-                <summary>检索测试</summary>
+                <summary><span data-icon="search" data-icon-size="sm"></span><span>检索测试</span></summary>
                 <div class="field-row">
                     <label for="kbQueryTarget">知识库</label>
                     <select id="kbQueryTarget" multiple size="3"></select>
@@ -284,7 +322,7 @@
                     <label for="kbQueryText">检索词</label>
                     <input id="kbQueryText" type="text" placeholder="输入检索词" spellcheck="false">
                 </div>
-                <button type="button" id="btnKbQuery" class="mini">检索测试</button>
+                <button type="button" id="btnKbQuery" class="mini"><span data-icon="search" data-icon-size="xs"></span><span class="btn-label">检索测试</span></button>
                 <div id="kbQueryResults" class="kb-query-results"></div>
             </details>
         </section>
@@ -292,7 +330,10 @@
         <!-- ============ 设置 ============ -->
         <section id="tab-settings" class="tab-panel" role="tabpanel">
             <div class="card">
-                <div class="card-title">本地服务</div>
+                <div class="card-head">
+                    <span class="card-title"><span data-icon="server" data-icon-size="sm"></span><span>本地服务</span></span>
+                    <span id="serviceConnPill" class="pill muted">检测中</span>
+                </div>
                 <div class="field-row">
                     <label for="serviceUrl">服务地址</label>
                     <input id="serviceUrl" type="text" value="http://127.0.0.1:8765" spellcheck="false">
@@ -301,79 +342,248 @@
                     <label for="serviceToken">Token</label>
                     <input id="serviceToken" type="password" placeholder="可选（服务端设置了 token 时填写）" spellcheck="false">
                 </div>
-                <button type="button" id="btnConnect" class="mini">连接</button>
+                <div class="toolbar">
+                    <button type="button" id="btnConnect" class="mini"><span data-icon="plug" data-icon-size="xs"></span><span class="btn-label">连接</span></button>
+                </div>
+            </div>
+
+            <div class="card provider-card">
+                <div class="card-head">
+                    <span class="card-title"><span data-icon="cpu" data-icon-size="sm"></span><span>AI 供应商</span></span>
+                    <div class="head-actions">
+                        <button type="button" id="btnNewProvider" class="mini ghost" title="新增供应商配置"><span data-icon="plus" data-icon-size="xs"></span><span class="btn-label">新增</span></button>
+                        <button type="button" id="btnReloadProviders" class="mini ghost" title="重新加载供应商列表"><span data-icon="refresh-cw" data-icon-size="xs"></span><span class="btn-label">刷新</span></button>
+                    </div>
+                </div>
+
+                <!-- 已保存供应商选择 -->
+                <div class="saved-provider-bar">
+                    <span id="activeVendorBadge" data-vendor-icon="custom" data-icon-size="md"></span>
+                    <select id="providerSelect" aria-label="已保存供应商"></select>
+                    <button type="button" id="btnDeleteProvider" class="icon-btn danger" title="删除当前供应商" aria-label="删除当前供应商">
+                        <span data-icon="trash-2" data-icon-size="sm"></span>
+                    </button>
+                </div>
+
+                <!-- 分段模式切换（参考简洁 C 端双模式） -->
+                <div class="seg-tabs" id="providerModeTabs" role="tablist" aria-label="配置方式">
+                    <button type="button" class="seg-tab active" data-provider-mode="preset" role="tab" aria-selected="true">
+                        <span data-icon="sparkles" data-icon-size="xs"></span>
+                        <span>预设供应商</span>
+                    </button>
+                    <button type="button" class="seg-tab" data-provider-mode="custom" role="tab" aria-selected="false">
+                        <span data-icon="code-2" data-icon-size="xs"></span>
+                        <span>自定义模型 API</span>
+                    </button>
+                </div>
+
+                <!-- 预设模式 -->
+                <div id="providerPresetPane" class="provider-mode-pane">
+                    <div class="hint mode-desc">从内置目录中选择 DeepSeek、通义千问、OpenAI、Kimi、DSH 等常用供应商，填入 API 密钥即可使用。</div>
+                    <div class="preset-quick-row" id="presetQuickRow"></div>
+                    <div class="field">
+                        <label for="providerPresetSelect">提供商</label>
+                        <div class="preset-select-row">
+                            <span id="presetVendorIcon" data-vendor-icon="deepseek" data-icon-size="md"></span>
+                            <select id="providerPresetSelect"></select>
+                        </div>
+                    </div>
+                    <div id="presetInfoCard" class="preset-info-card"></div>
+                    <div id="presetBaseUrlWrap" class="field hidden">
+                        <label for="provPresetBaseUrl">网关地址（可按实际端口修改）</label>
+                        <input id="provPresetBaseUrl" type="text" placeholder="http://127.0.0.1:8000/v1" spellcheck="false">
+                    </div>
+                </div>
+
+                <!-- 自定义模式 -->
+                <div id="providerCustomPane" class="provider-mode-pane hidden">
+                    <div class="hint mode-desc">接入任意 OpenAI 兼容网关、本地代理或 ACP 代理，完整自定义地址与参数。</div>
+                    <div class="field-grid cols-2">
+                        <div class="field">
+                            <label for="provType">供应商类型</label>
+                            <select id="provType">
+                                <option value="openai_compatible">OpenAI 兼容 API</option>
+                                <option value="acp_stdio">ACP 代理（stdio）</option>
+                                <option value="mock">本地演示（Mock）</option>
+                            </select>
+                        </div>
+                        <div class="field">
+                            <label for="provDisplayName">显示名称</label>
+                            <input id="provDisplayName" type="text" placeholder="例如：我的模型网关" spellcheck="false">
+                        </div>
+                        <div class="field span-2" id="provCustomBaseUrlWrap">
+                            <label for="provBaseUrl">Base URL</label>
+                            <input id="provBaseUrl" type="text" placeholder="https://api.openai.com/v1" spellcheck="false">
+                        </div>
+                    </div>
+                    <div id="provAcpFields" class="field-grid cols-2 hidden">
+                        <div class="field span-2">
+                            <label for="provAcpCommand">启动命令（command）</label>
+                            <input id="provAcpCommand" type="text" placeholder="opencode" spellcheck="false">
+                        </div>
+                        <div class="field span-2">
+                            <label for="provAcpArgs">参数（args，空格分隔）</label>
+                            <input id="provAcpArgs" type="text" placeholder="acp" spellcheck="false">
+                        </div>
+                        <div class="field span-2">
+                            <label for="provAcpCwd">工作目录（cwd，可选）</label>
+                            <input id="provAcpCwd" type="text" placeholder="留空使用服务当前目录" spellcheck="false">
+                        </div>
+                    </div>
+                </div>
+
+                <!-- 共享：API 密钥 -->
+                <div id="providerAuthSection" class="provider-section">
+                    <div class="section-label-row">
+                        <label for="provApiKey" class="section-label">API 密钥</label>
+                        <span class="help-tip" title="密钥仅保存在本机 ~/.zhproof/providers.json；留空时会自动读取对应环境变量。"><span data-icon="help-circle" data-icon-size="xs"></span></span>
+                    </div>
+                    <div class="input-with-action">
+                        <input id="provApiKey" type="password" placeholder="可留空并改用环境变量" spellcheck="false" autocomplete="off">
+                        <button type="button" id="btnToggleProvKey" class="icon-btn subtle" title="显示/隐藏密钥" aria-label="显示或隐藏密钥">
+                            <span data-icon="eye" data-icon-size="sm"></span>
+                        </button>
+                    </div>
+                    <div id="provKeyHint" class="key-hint muted"></div>
+                </div>
+
+                <!-- 共享：模型选择与在线拉取 -->
+                <div id="providerModelsSection" class="provider-section">
+                    <div class="model-head-row">
+                        <div class="model-head-left">
+                            <span class="section-label">模型</span>
+                            <span id="activeModelPill" class="pill muted hidden"></span>
+                        </div>
+                        <button type="button" id="btnFetchModels" class="mini ghost">
+                            <span data-icon="cloud-download" data-icon-size="xs"></span>
+                            <span class="btn-label">获取可用模型</span>
+                        </button>
+                    </div>
+
+                    <div id="modelFetchStatus" class="inline-feedback hidden" role="status"></div>
+
+                    <!-- 拉取结果选择抽屉 -->
+                    <div id="modelPickerDrawer" class="model-picker hidden">
+                        <div class="model-search-wrap">
+                            <span class="search-icon" data-icon="search" data-icon-size="xs"></span>
+                            <input id="modelSearchInput" type="text" placeholder="搜索模型 ID 或提供方…" spellcheck="false">
+                            <span id="modelPickerMeta" class="picker-meta">0 个</span>
+                        </div>
+                        <div class="model-picker-bar">
+                            <button type="button" id="btnModelSelectVisible" class="mini ghost"><span data-icon="check-square" data-icon-size="xs"></span><span class="btn-label">全选可见</span></button>
+                            <button type="button" id="btnModelClearSelect" class="mini ghost"><span data-icon="x" data-icon-size="xs"></span><span class="btn-label">清空</span></button>
+                            <span class="spacer"></span>
+                            <button type="button" id="btnModelPickerClose" class="mini ghost">收起</button>
+                        </div>
+                        <div id="modelPickerList" class="model-picker-list"></div>
+                        <div class="model-picker-foot">
+                            <span id="modelSelectedSummary" class="hint">已选 0 个模型</span>
+                            <button type="button" id="btnImportModels" class="mini">
+                                <span data-icon="download" data-icon-size="xs"></span>
+                                <span class="btn-label">导入已选模型</span>
+                            </button>
+                        </div>
+                    </div>
+
+                    <!-- 已导入 / 推荐模型盒 -->
+                    <div id="providerModelBox" class="model-box empty"></div>
+
+                    <!-- 当前生效模型直填 & + 添加模型 -->
+                    <div class="model-quick-row">
+                        <div class="field model-active-field">
+                            <label for="provModel">当前启用模型</label>
+                            <input id="provModel" type="text" placeholder="选择上方模型或直接输入模型名" spellcheck="false">
+                        </div>
+                        <button type="button" id="btnAddModelToggle" class="mini ghost add-model-btn">
+                            <span data-icon="plus" data-icon-size="xs"></span>
+                            <span class="btn-label">添加模型</span>
+                        </button>
+                    </div>
+                    <div id="addModelRow" class="add-model-row hidden">
+                        <input id="newModelInput" type="text" placeholder="输入模型 ID，回车添加" spellcheck="false">
+                        <button type="button" id="btnAddModelConfirm" class="mini"><span data-icon="check" data-icon-size="xs"></span><span class="btn-label">添加</span></button>
+                        <button type="button" id="btnAddModelCancel" class="mini ghost">取消</button>
+                    </div>
+                </div>
+
+                <!-- 高级设置（默认折叠） -->
+                <details id="providerAdvancedFold" class="fold provider-adv-fold">
+                    <summary><span data-icon="sliders" data-icon-size="xs"></span><span>高级设置</span></summary>
+                    <div class="field-grid cols-2">
+                        <div class="field">
+                            <label for="provId">配置 ID</label>
+                            <input id="provId" type="text" placeholder="留空自动生成" spellcheck="false">
+                        </div>
+                        <div class="field">
+                            <label for="provApiKeyEnv">API Key Env</label>
+                            <input id="provApiKeyEnv" type="text" placeholder="OPENAI_API_KEY" spellcheck="false">
+                        </div>
+                        <div class="field span-2" id="provAdvBaseUrlWrap">
+                            <label for="provAdvBaseUrl">覆盖 Base URL（可选）</label>
+                            <input id="provAdvBaseUrl" type="text" placeholder="https://api.openai.com/v1" spellcheck="false">
+                        </div>
+                        <div class="field">
+                            <label for="provChatPath">Chat Path</label>
+                            <input id="provChatPath" type="text" placeholder="/chat/completions" spellcheck="false">
+                        </div>
+                        <div class="field">
+                            <label for="provModelsPath">Models Path</label>
+                            <input id="provModelsPath" type="text" placeholder="/models" spellcheck="false">
+                        </div>
+                        <div class="field">
+                            <label for="provThinkingMode">Thinking Mode</label>
+                            <select id="provThinkingMode">
+                                <option value="default">default</option>
+                                <option value="enabled">enabled</option>
+                                <option value="disabled">disabled</option>
+                            </select>
+                        </div>
+                        <div class="field">
+                            <label for="provReasoningEffort">Reasoning Effort</label>
+                            <select id="provReasoningEffort">
+                                <option value="low">low</option>
+                                <option value="medium">medium</option>
+                                <option value="high">high</option>
+                            </select>
+                        </div>
+                        <div class="field">
+                            <label for="provThinkingDialect">Thinking Dialect</label>
+                            <select id="provThinkingDialect">
+                                <option value="auto">auto</option>
+                                <option value="openai">openai</option>
+                                <option value="dashscope">dashscope</option>
+                                <option value="deepseek">deepseek</option>
+                                <option value="openrouter">openrouter</option>
+                            </select>
+                        </div>
+                        <div class="field">
+                            <label for="provTimeout">Timeout（秒）</label>
+                            <input id="provTimeout" type="number" min="5" step="5" placeholder="180">
+                        </div>
+                        <div class="field span-2">
+                            <label for="provMaxTokens">Max Tokens（留空不限制，推荐）</label>
+                            <input id="provMaxTokens" type="number" min="0" step="1024" placeholder="留空由模型决定上限（思考模型切勿设过小）">
+                        </div>
+                    </div>
+                    <details class="provider-editor fold">
+                        <summary><span data-icon="code-2" data-icon-size="xs"></span><span>高级设置（JSON）</span></summary>
+                        <textarea id="providerJson" spellcheck="false" rows="10"></textarea>
+                        <div class="hint">OpenAI 兼容填 base_url / model / api_key；ACP 代理填 acp_stdio + command / args。上方字段与 JSON 双向同步。</div>
+                    </details>
+                </details>
+
+                <div id="providerTestFeedback" class="inline-feedback hidden" role="status"></div>
+
+                <div class="toolbar provider-actions">
+                    <button type="button" id="btnSaveProvider" class="primary mini"><span data-icon="save" data-icon-size="xs"></span><span class="btn-label">保存并启用</span></button>
+                    <button type="button" id="btnTestProvider" class="mini ghost"><span data-icon="plug" data-icon-size="xs"></span><span class="btn-label">测试连接</span></button>
+                </div>
             </div>
 
             <div class="card">
                 <div class="card-head">
-                    <span class="card-title">AI 供应商</span>
-                    <button type="button" id="btnReloadProviders" class="mini ghost">刷新</button>
+                    <span class="card-title"><span data-icon="layers" data-icon-size="sm"></span><span>Embedding 网关</span></span>
                 </div>
-                <div class="field-row">
-                    <label for="providerSelect">当前</label>
-                    <select id="providerSelect"></select>
-                </div>
-                <div class="field-grid cols-2">
-                    <div class="field span-2">
-                        <label for="provBaseUrl">Base URL</label>
-                        <input id="provBaseUrl" type="text" placeholder="https://api.openai.com/v1" spellcheck="false">
-                    </div>
-                    <div class="field">
-                        <label for="provModel">Model</label>
-                        <input id="provModel" type="text" placeholder="gpt-4o-mini" spellcheck="false">
-                    </div>
-                    <div class="field">
-                        <label for="provApiKeyEnv">API Key Env</label>
-                        <input id="provApiKeyEnv" type="text" placeholder="OPENAI_API_KEY" spellcheck="false">
-                    </div>
-                    <div class="field span-2">
-                        <label for="provApiKey">API Key</label>
-                        <input id="provApiKey" type="password" placeholder="可留空并改用环境变量" spellcheck="false" autocomplete="off">
-                    </div>
-                    <div class="field">
-                        <label for="provThinkingMode">Thinking Mode</label>
-                        <select id="provThinkingMode">
-                            <option value="default">default</option>
-                            <option value="enabled">enabled</option>
-                            <option value="disabled">disabled</option>
-                        </select>
-                    </div>
-                    <div class="field">
-                        <label for="provReasoningEffort">Reasoning Effort</label>
-                        <select id="provReasoningEffort">
-                            <option value="low">low</option>
-                            <option value="medium">medium</option>
-                            <option value="high">high</option>
-                        </select>
-                    </div>
-                    <div class="field">
-                        <label for="provThinkingDialect">Thinking Dialect</label>
-                        <select id="provThinkingDialect">
-                            <option value="auto">auto</option>
-                            <option value="openai">openai</option>
-                            <option value="dashscope">dashscope</option>
-                            <option value="deepseek">deepseek</option>
-                            <option value="openrouter">openrouter</option>
-                        </select>
-                    </div>
-                    <div class="field">
-                        <label for="provTimeout">Timeout（秒）</label>
-                        <input id="provTimeout" type="number" min="5" step="5" placeholder="180">
-                    </div>
-                </div>
-                <details class="provider-editor fold">
-                    <summary>高级设置（JSON）</summary>
-                    <textarea id="providerJson" spellcheck="false" rows="10"></textarea>
-                    <div class="hint">OpenAI 兼容填 base_url / model / api_key；OpenCode 填 acp_stdio + command / args。上方字段与 JSON 双向同步。</div>
-                </details>
-                <div class="toolbar">
-                    <button type="button" id="btnSaveProvider" class="mini">保存并启用</button>
-                    <button type="button" id="btnTestProvider" class="mini ghost">测试连接</button>
-                </div>
-            </div>
-
-            <div class="card">
-                <div class="card-title">Embedding 网关</div>
                 <div class="hint">OpenAI 兼容接口；通义千问 DashScope 可直接使用 compatible-mode 地址。</div>
                 <div class="field-row">
                     <label for="embBaseUrl">Base URL</label>
@@ -385,7 +595,12 @@
                 </div>
                 <div class="field-row">
                     <label for="embApiKey">API Key</label>
-                    <input id="embApiKey" type="password" placeholder="可留空并改用环境变量" spellcheck="false" autocomplete="off">
+                    <div class="input-with-action">
+                        <input id="embApiKey" type="password" placeholder="可留空并改用环境变量" spellcheck="false" autocomplete="off">
+                        <button type="button" id="btnToggleEmbKey" class="icon-btn subtle" title="显示/隐藏密钥" aria-label="显示或隐藏 Embedding 密钥">
+                            <span data-icon="eye" data-icon-size="sm"></span>
+                        </button>
+                    </div>
                 </div>
                 <div class="field-row">
                     <label for="embApiKeyEnv">API Key Env</label>
@@ -398,32 +613,22 @@
                 <label class="check strong"><input id="embReuseAuth" type="checkbox"> 复用当前 AI 供应商网关与密钥</label>
                 <div id="embStatus" class="hint"></div>
                 <div class="toolbar">
-                    <button type="button" id="btnSaveEmbedding" class="mini">保存 Embedding</button>
-                    <button type="button" id="btnTestEmbedding" class="mini ghost">测试 Embedding</button>
+                    <button type="button" id="btnSaveEmbedding" class="mini"><span data-icon="save" data-icon-size="xs"></span><span class="btn-label">保存 Embedding</span></button>
+                    <button type="button" id="btnTestEmbedding" class="mini ghost"><span data-icon="plug" data-icon-size="xs"></span><span class="btn-label">测试 Embedding</span></button>
                 </div>
             </div>
 
-            <div class="card">
-                <div class="card-title">护理科学性审校技能目录</div>
-                <div class="field-row">
-                    <label for="nursingSkillDir">技能目录</label>
-                    <input id="nursingSkillDir" type="text" placeholder="留空使用默认查找路径" spellcheck="false">
-                </div>
-                <div class="field-row">
-                    <span id="skillStatus" class="pill muted">未检测</span>
-                </div>
-                <button type="button" id="btnSaveReviewConfig" class="mini">保存</button>
-            </div>
         </section>
     </main>
 
     <div id="toast" class="toast hidden"></div>
-    <footer class="status-bar"><span id="statusBar">就绪</span></footer>
+    <footer class="status-bar"><span id="statusBar"><span data-icon="info" data-icon-size="xs"></span><span>就绪</span></span></footer>
 
-    <script src="../js/util.js?v=0.4.1"></script>
-    <script src="../js/core.js?v=0.4.1"></script>
-    <script src="../js/wps-api.js?v=0.4.1"></script>
+    <script src="../js/util.js?v=0.5.0"></script>
+    <script src="../js/core.js?v=0.5.0"></script>
+    <script src="../js/wps-api.js?v=0.5.0"></script>
+    <script src="../js/icons.js?v=0.5.0"></script>
     <script src="../.debugTemp/wpsjsrpcsdk.js"></script>
-    <script src="../js/taskpane.js?v=0.4.1"></script>
+    <script src="../js/taskpane.js?v=0.5.0"></script>
 </body>
 </html>

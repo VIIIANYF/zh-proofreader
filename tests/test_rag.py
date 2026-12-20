@@ -12,7 +12,7 @@ from zhproof.rag import RAGStore, chunk_text, extract_text_for_rag
 from zhproof.rag.store import DEFAULT_DB_PATH
 
 # 关键词词袋向量：每个关键词一维，命中次数即分量值（确定性 mock embedding）。
-KEYWORDS = ("护理满意度", "持续性质量改进", "χ²检验", "nursing")
+KEYWORDS = ("服务质量", "持续性质量改进", "χ²检验", "quality")
 
 
 def keyword_embed(texts: list[str]) -> list[list[float]]:
@@ -24,18 +24,18 @@ def keyword_embed(texts: list[str]) -> list[list[float]]:
 
 
 def concept_embed(texts: list[str]) -> list[list[float]]:
-    """语义 mock：同义改写（满意 / 患者体验、χ²检验 / 卡方检验）落到同一维。"""
+    """语义 mock：同义改写（服务质量 / 用户评价、χ²检验 / 卡方检验）落到同一维。"""
     vectors: list[list[float]] = []
     for text in texts:
         lowered = text.lower()
         vec = [0.0, 0.0, 0.0, 0.0]
-        if "满意" in text or "患者体验" in text:
+        if "服务质量" in text or "用户评价" in text:
             vec[0] = 1.0
         if "持续性质量改进" in text or "质量改进" in text:
             vec[1] = 1.0
         if "χ²检验" in lowered or "卡方检验" in text:
             vec[2] = 1.0
-        if "nursing" in lowered:
+        if "quality" in lowered:
             vec[3] = 1.0
         vectors.append(vec)
     return vectors
@@ -45,11 +45,11 @@ def failing_embed(texts: list[str]) -> list[list[float]]:
     raise RuntimeError("mock embedding service down")
 
 
-SAMPLE_REPORT = """# 护理质量持续改进研究
+SAMPLE_REPORT = """# 服务质量持续改进研究
 
 ## 一、资料与方法
 
-2024 年 1 月至 6 月，选取某院住院患者 200 例作为研究对象。采用问卷调查法收集资料，问卷内容包括护理满意度、健康宣教知晓率与护理操作规范程度。共发放问卷 200 份，回收有效问卷 196 份，有效回收率为 98.0%。
+2024 年 1 月至 6 月，选取某机构服务对象 200 例作为研究对象。采用问卷调查法收集资料，问卷内容包括服务质量评价、流程知晓率与操作规范程度。共发放问卷 200 份，回收有效问卷 196 份，有效回收率为 98.0%。
 
 ### 1.1 统计学方法
 
@@ -57,19 +57,19 @@ SAMPLE_REPORT = """# 护理质量持续改进研究
 
 ## 二、结果
 
-观察组患者护理满意度为 96.0%，显著高于对照组的 82.0%，差异有统计学意义（χ²=9.42，P<0.01）。实施持续性质量改进措施后，护理质量各项指标均有所提升。
+A组服务质量评分为 96.0%，显著高于B组的 82.0%，差异有统计学意义（χ²=9.42，P<0.01）。实施持续性质量改进措施后，服务质量各项指标均有所提升。
 """
 
 LEX_DOCS = {
-    "满意度研究.txt": "一、资料与方法\n\n采用问卷调查法收集资料。住院病人的护理满意度得分为 95.2 分。\n",
-    "质量改进.md": "## 二、质量改进\n\n科室实施持续性质量改进项目，优化护理流程，各项护理质量指标稳步提升。\n",
+    "服务质量研究.txt": "一、资料与方法\n\n采用问卷调查法收集资料。服务对象的服务质量得分为 95.2 分。\n",
+    "质量改进.md": "## 二、质量改进\n\n机构实施持续性质量改进项目，优化服务流程，各项质量指标稳步提升。\n",
     "统计方法.txt": "三、统计学方法\n\n计数资料采用χ²检验，以 P<0.05 为差异有统计学意义。\n",
-    "english.md": "## 四、讨论\n\nNursing satisfaction improved after the quality improvement project was implemented.\n",
+    "english.md": "## 四、讨论\n\nService quality improved after the quality improvement project was implemented.\n",
     "unrelated.txt": "## 五、其他\n\n本次会议讨论了食堂菜单与停车安排等后勤事务。\n",
 }
 
-# 与查询“患者体验”没有任何字面重合，但 mock 向量同向的文档。
-HYBRID_DOC = "住院病人对护理服务评价很高，满意率达 96.0%。"
+# 与查询“用户评价”没有任何字面重合，但 mock 向量同向的文档。
+HYBRID_DOC = "服务对象对服务质量认可度很高，认可率达 96.0%。"
 
 
 class RAGStoreTestCase(unittest.TestCase):
@@ -101,10 +101,10 @@ class KBAndDocumentTests(RAGStoreTestCase):
         self.assertEqual(DEFAULT_DB_PATH, Path.home() / ".zhproof" / "rag.sqlite3")
 
     def test_kb_crud_and_wal(self):
-        kb = self.store.create_kb("护理知识库", "护理管理与质量改进资料")
+        kb = self.store.create_kb("质检知识库", "质检管理与质量改进资料")
         self.assertTrue(kb["id"])
-        self.assertEqual(kb["name"], "护理知识库")
-        self.assertEqual(kb["description"], "护理管理与质量改进资料")
+        self.assertEqual(kb["name"], "质检知识库")
+        self.assertEqual(kb["description"], "质检管理与质量改进资料")
         self.assertEqual(kb["embedding_model"], "")
         self.assertIsNone(kb["embedding_dim"])
         self.assertEqual(kb["doc_count"], 0)
@@ -113,10 +113,10 @@ class KBAndDocumentTests(RAGStoreTestCase):
 
         second = self.store.create_kb("统计知识库", kb_id="kb-stat")
         self.assertEqual(second["id"], "kb-stat")
-        self.assertEqual([k["name"] for k in self.store.list_kbs()], ["护理知识库", "统计知识库"])
+        self.assertEqual([k["name"] for k in self.store.list_kbs()], ["质检知识库", "统计知识库"])
 
         with self.assertRaises(ValueError):
-            self.store.create_kb("护理知识库")
+            self.store.create_kb("质检知识库")
         with self.assertRaises(ValueError):
             self.store.create_kb("   ")
         with self.assertRaises(ValueError):
@@ -130,21 +130,21 @@ class KBAndDocumentTests(RAGStoreTestCase):
 
         self.assertTrue(self.store.delete_kb("kb-stat"))
         self.assertFalse(self.store.delete_kb("kb-stat"))
-        self.assertEqual([k["name"] for k in self.store.list_kbs()], ["护理知识库"])
+        self.assertEqual([k["name"] for k in self.store.list_kbs()], ["质检知识库"])
         self.assertEqual(self.store.list_documents("kb-stat"), [])
 
     def test_ingest_text_and_document_listing(self):
-        kb = self.store.create_kb("护理知识库")
+        kb = self.store.create_kb("质检知识库")
         result = self.store.ingest_text(
             kb["id"],
-            source_name="护理质量持续改进研究.txt",
+            source_name="服务质量持续改进研究.txt",
             text=SAMPLE_REPORT,
-            source_path=r"D:\docs\护理质量持续改进研究.txt",
+            source_path=r"D:\docs\服务质量持续改进研究.txt",
             embed_fn=keyword_embed,
             embedding_model="kw-v1",
         )
         self.assertEqual(result["kb_id"], kb["id"])
-        self.assertEqual(result["source_name"], "护理质量持续改进研究.txt")
+        self.assertEqual(result["source_name"], "服务质量持续改进研究.txt")
         self.assertEqual(result["char_count"], len(SAMPLE_REPORT))
         self.assertEqual(result["chunk_count"], 3)
         self.assertTrue(result["embedded"])
@@ -165,8 +165,8 @@ class KBAndDocumentTests(RAGStoreTestCase):
         doc = docs[0]
         self.assertEqual(doc["id"], result["doc_id"])
         self.assertEqual(doc["doc_id"], result["doc_id"])
-        self.assertEqual(doc["source_name"], "护理质量持续改进研究.txt")
-        self.assertEqual(doc["source_path"], r"D:\docs\护理质量持续改进研究.txt")
+        self.assertEqual(doc["source_name"], "服务质量持续改进研究.txt")
+        self.assertEqual(doc["source_path"], r"D:\docs\服务质量持续改进研究.txt")
         self.assertEqual(doc["char_count"], len(SAMPLE_REPORT))
         self.assertEqual(doc["chunk_count"], 3)
         self.assertTrue(doc["has_vectors"])
@@ -174,12 +174,12 @@ class KBAndDocumentTests(RAGStoreTestCase):
 
     def test_ingest_unknown_kb_raises(self):
         with self.assertRaises(ValueError):
-            self.store.ingest_text("no-such-kb", source_name="a.txt", text="护理满意度")
+            self.store.ingest_text("no-such-kb", source_name="a.txt", text="服务质量")
 
     def test_ingest_file_txt_md_and_gb18030(self):
         kb = self.store.create_kb("文件库")
-        txt_path = self.tmp_path / "护理满意度.txt"
-        txt_path.write_bytes("一、资料与方法\n\n患者对护理满意度评价较高。\n".encode("gb18030"))
+        txt_path = self.tmp_path / "服务质量.txt"
+        txt_path.write_bytes("一、资料与方法\n\n用户对服务质量评价较高。\n".encode("gb18030"))
         result = self.store.ingest_file(kb["id"], txt_path)
         self.assertEqual(result["source_name"], txt_path.name)
         self.assertFalse(result["embedded"])
@@ -197,9 +197,9 @@ class KBAndDocumentTests(RAGStoreTestCase):
         self.assertEqual(hits[0]["heading"], "二、质量改进")
         self.assertIn("持续性质量改进", hits[0]["content"])
 
-        hits = self.store.query([kb["id"]], "护理满意度")
+        hits = self.store.query([kb["id"]], "服务质量")
         self.assertTrue(hits)
-        self.assertEqual(hits[0]["source_name"], "护理满意度.txt")
+        self.assertEqual(hits[0]["source_name"], "服务质量.txt")
 
     def test_ingest_file_docx(self):
         try:
@@ -207,34 +207,34 @@ class KBAndDocumentTests(RAGStoreTestCase):
         except ModuleNotFoundError:  # pragma: no cover
             self.skipTest("未安装 python-docx")
         kb = self.store.create_kb("Word 库")
-        path = self.tmp_path / "护理研究.docx"
+        path = self.tmp_path / "质检研究.docx"
         document = docx.Document()
-        document.add_paragraph("护理质量持续改进研究")
+        document.add_paragraph("检测质量持续改进研究")
         document.add_paragraph("一、资料与方法")
-        document.add_paragraph("采用问卷调查法收集资料，住院病人的护理满意度较高。")
+        document.add_paragraph("采用问卷调查法收集资料，用户对服务质量的评价较高。")
         table = document.add_table(rows=2, cols=2)
         table.cell(0, 0).text = "指标"
         table.cell(0, 1).text = "结果"
-        table.cell(1, 0).text = "健康宣教知晓率"
+        table.cell(1, 0).text = "流程知晓率"
         table.cell(1, 1).text = "95.0%"
         document.save(str(path))
 
         text, warnings = extract_text_for_rag(path)
         self.assertIsInstance(warnings, list)
-        self.assertIn("护理满意度", text)
-        self.assertIn("健康宣教知晓率", text)
+        self.assertIn("服务质量", text)
+        self.assertIn("流程知晓率", text)
         self.assertIn("95.0%", text)
 
         result = self.store.ingest_file(kb["id"], path, embed_fn=keyword_embed, embedding_model="kw-v1")
-        self.assertEqual(result["source_name"], "护理研究.docx")
+        self.assertEqual(result["source_name"], "质检研究.docx")
         self.assertTrue(result["embedded"])
         # 首个编号标题之前的前言（文档标题行）单独成块，正文与表格在“一、资料与方法”块中。
         self.assertEqual(result["chunk_count"], 2)
         hits = self.store.query(
-            [kb["id"]], "护理满意度", top_k=3, embed_fn=keyword_embed, embedding_model="kw-v1"
+            [kb["id"]], "服务质量", top_k=3, embed_fn=keyword_embed, embedding_model="kw-v1"
         )
         self.assertTrue(hits)
-        self.assertEqual(hits[0]["source_name"], "护理研究.docx")
+        self.assertEqual(hits[0]["source_name"], "质检研究.docx")
         self.assertEqual(hits[0]["heading"], "一、资料与方法")
         self.assertEqual(hits[0]["mode"], "hybrid")
 
@@ -259,7 +259,7 @@ class KBAndDocumentTests(RAGStoreTestCase):
         result = self.store.ingest_text(
             kb["id"],
             source_name="a.txt",
-            text="一、资料与方法\n\n患者护理满意度较高。\n",
+            text="一、资料与方法\n\n用户对服务质量评价较高。\n",
             embed_fn=failing_embed,
             embedding_model="kw-v1",
         )
@@ -273,7 +273,7 @@ class KBAndDocumentTests(RAGStoreTestCase):
         self.assertFalse(info["has_vectors"])
         self.assertEqual(info["embedding_dim"], None)
 
-        hits = self.store.query([kb["id"]], "护理满意度")
+        hits = self.store.query([kb["id"]], "服务质量")
         self.assertEqual(len(hits), 1)
         self.assertEqual(hits[0]["mode"], "lexical")
         self.assertFalse(hits[0]["model_mismatch"])
@@ -282,7 +282,7 @@ class KBAndDocumentTests(RAGStoreTestCase):
         kb = self.store.create_kb("坏向量库")
         # 返回向量数量与知识块数量不一致
         result = self.store.ingest_text(
-            kb["id"], source_name="a.txt", text="护理满意度", embed_fn=lambda texts: []
+            kb["id"], source_name="a.txt", text="服务质量", embed_fn=lambda texts: []
         )
         self.assertFalse(result["embedded"])
         self.assertTrue(any("向量嵌入失败" in w for w in result["warnings"]))
@@ -309,7 +309,7 @@ class KBAndDocumentTests(RAGStoreTestCase):
         self.assertFalse(self.store.list_kbs()[0]["has_vectors"])
         self.assertEqual(len(self.store.list_documents(kb["id"])), 3)
         self.assertTrue(self.store.query([kb["id"]], "持续性质量改进"))
-        self.assertTrue(self.store.query([kb["id"]], "护理满意度"))
+        self.assertTrue(self.store.query([kb["id"]], "服务质量"))
 
     def test_ingest_with_new_model_clears_stale_vectors(self):
         kb = self.store.create_kb("换模型库")
@@ -318,7 +318,7 @@ class KBAndDocumentTests(RAGStoreTestCase):
             embed_fn=concept_embed, embedding_model="concept-v1",
         )
         result = self.store.ingest_text(
-            kb["id"], source_name="b.txt", text="科室实施质量改进项目。",
+            kb["id"], source_name="b.txt", text="机构实施质量改进项目。",
             embed_fn=concept_embed, embedding_model="concept-v2",
         )
         self.assertTrue(result["embedded"])
@@ -346,11 +346,11 @@ class ChunkingTests(unittest.TestCase):
 
     def test_detects_chinese_numbered_chapter_and_multilevel_headings(self):
         text = (
-            "第一章 绪论\n本文研究护理质量。\n\n"
+            "第一章 绪论\n本文研究服务质量。\n\n"
             "第二部分 研究方法\n采用问卷法。\n\n"
-            "2.1 研究对象\n选取住院患者。\n\n"
+            "2.1 研究对象\n选取调查对象。\n\n"
             "2.1.1 纳入标准\n年龄大于 18 岁。\n\n"
-            "3 结果\n护理满意度提高。\n"
+            "3 结果\n服务质量提升。\n"
         )
         chunks = chunk_text(text)
         self.assertEqual(
@@ -358,15 +358,15 @@ class ChunkingTests(unittest.TestCase):
             ["第一章 绪论", "第二部分 研究方法", "2.1 研究对象", "2.1.1 纳入标准", "3 结果"],
         )
         # 普通正文行（以数字/年份开头但以句号结尾）不应被误判为标题。
-        chunks = chunk_text("## 结果\n\n2024 年 1 月进行了首次调查。满意率为 96.0%。\n")
+        chunks = chunk_text("## 结果\n\n2024 年 1 月进行了首次调查。认可率为 96.0%。\n")
         self.assertEqual(len(chunks), 1)
         self.assertEqual(chunks[0]["heading"], "结果")
         self.assertIn("2024 年 1 月", chunks[0]["text"])
 
     def test_long_section_sliding_window_and_sentence_boundaries(self):
-        sentences = "".join(f"这是第{i}个用于验证分块逻辑的句子，包含护理质控内容。" for i in range(40))
+        sentences = "".join(f"这是第{i}个用于验证分块逻辑的句子，包含服务质量内容。" for i in range(40))
         short_section = "".join(
-            f"这是第{i}个用于验证分块逻辑的句子，包含护理质控内容。" for i in range(5)
+            f"这是第{i}个用于验证分块逻辑的句子，包含服务质量内容。" for i in range(5)
         )
         text = f"一、资料与方法\n{sentences}\n\n二、结果\n{short_section}"
         chunks = chunk_text(text, chunk_size=90, overlap=20)
@@ -411,9 +411,9 @@ class ExtractionTests(unittest.TestCase):
 
     def test_plain_text_suffixes_and_decoding(self):
         utf8 = self.tmp_path / "中文.txt"
-        utf8.write_text("护理满意度调查。", encoding="utf-8")
+        utf8.write_text("服务质量调查。", encoding="utf-8")
         text, warnings = extract_text_for_rag(str(utf8))
-        self.assertEqual(text, "护理满意度调查。")
+        self.assertEqual(text, "服务质量调查。")
         self.assertEqual(warnings, [])
 
         gb = self.tmp_path / "gb.md"
@@ -424,9 +424,9 @@ class ExtractionTests(unittest.TestCase):
 
         for suffix in (".markdown", ".csv", ".tsv", ".json"):
             path = self.tmp_path / f"data{suffix}"
-            path.write_text('{"指标": "护理满意度"}', encoding="utf-8")
+            path.write_text('{"指标": "服务质量"}', encoding="utf-8")
             text, warnings = extract_text_for_rag(path)
-            self.assertIn("护理满意度", text)
+            self.assertIn("服务质量", text)
             self.assertEqual(warnings, [])
 
     def test_unsupported_extension_raises_value_error(self):
@@ -449,7 +449,7 @@ class ExtractionTests(unittest.TestCase):
         document = docx.Document()
         document.add_paragraph("一、资料与方法")
         paragraph = document.add_paragraph()
-        run = paragraph.add_run("修订后新增的护理满意度内容。")
+        run = paragraph.add_run("修订后新增的服务质量内容。")
         ins = OxmlElement("w:ins")
         ins.set(qn("w:id"), "101")
         ins.set(qn("w:author"), "测试作者")
@@ -459,7 +459,7 @@ class ExtractionTests(unittest.TestCase):
         document.save(str(path))
 
         text, warnings = extract_text_for_rag(path)
-        self.assertIn("修订后新增的护理满意度内容", text)
+        self.assertIn("修订后新增的服务质量内容", text)
         self.assertTrue(any("修订" in w for w in warnings), warnings)
 
     def test_pdf_scanned_or_blank_warns(self):
@@ -484,10 +484,10 @@ class LexicalSearchTests(RAGStoreTestCase):
         self._ingest_lex_docs(kb["id"])
 
         expected = {
-            "护理满意度": "满意度研究.txt",
+            "服务质量": "服务质量研究.txt",
             "持续性质量改进": "质量改进.md",
             "χ²检验": "统计方法.txt",
-            "nursing": "english.md",
+            "quality": "english.md",
             "食堂菜单": "unrelated.txt",
         }
         for query_text, source_name in expected.items():
@@ -509,18 +509,18 @@ class LexicalSearchTests(RAGStoreTestCase):
 
         # 不相关的中文术语不应返回任何结果；纯 ASCII 词匹配不到中文语料。
         self.assertEqual(self.store.query([kb["id"]], "量子纠缠实验"), [])
-        self.assertEqual(self.store.query([kb["id"]], "nursing", top_k=5)[0]["source_name"], "english.md")
-        self.assertEqual(len(self.store.query([kb["id"]], "nursing", top_k=5)), 1)
+        self.assertEqual(self.store.query([kb["id"]], "quality", top_k=5)[0]["source_name"], "english.md")
+        self.assertEqual(len(self.store.query([kb["id"]], "quality", top_k=5)), 1)
 
     def test_query_edge_cases_and_top_k(self):
         kb = self.store.create_kb("词法库")
         self._ingest_lex_docs(kb["id"])
-        self.assertEqual(self.store.query([], "护理满意度"), [])
+        self.assertEqual(self.store.query([], "服务质量"), [])
         self.assertEqual(self.store.query([kb["id"]], ""), [])
         self.assertEqual(self.store.query([kb["id"]], "   \n\t"), [])
-        self.assertEqual(self.store.query(["missing-kb"], "护理满意度"), [])
-        self.assertEqual(self.store.query([kb["id"]], "护理满意度", top_k=0), [])
-        self.assertEqual(len(self.store.query([kb["id"]], "护理 质量 满意度 检验 nursing", top_k=2)), 2)
+        self.assertEqual(self.store.query(["missing-kb"], "服务质量"), [])
+        self.assertEqual(self.store.query([kb["id"]], "服务质量", top_k=0), [])
+        self.assertEqual(len(self.store.query([kb["id"]], "服务 质量 检验 quality", top_k=2)), 2)
 
     def test_fts_index_stays_in_sync(self):
         kb = self.store.create_kb("词法库")
@@ -530,7 +530,7 @@ class LexicalSearchTests(RAGStoreTestCase):
         try:
             rows = conn.execute(
                 "SELECT chunk_id FROM chunks_fts WHERE chunks_fts MATCH ? AND kb_id = ?",
-                ('"nursing"', kb["id"]),
+                ('"quality"', kb["id"]),
             ).fetchall()
             self.assertEqual(len(rows), 1)
         finally:
@@ -542,7 +542,7 @@ class HybridSearchTests(RAGStoreTestCase):
         kb = self.store.create_kb("语义库")
         self.store.ingest_text(
             kb["id"],
-            source_name="满意度.txt",
+            source_name="服务质量.txt",
             text=HYBRID_DOC,
             embed_fn=concept_embed,
             embedding_model="concept-v1",
@@ -550,7 +550,7 @@ class HybridSearchTests(RAGStoreTestCase):
         self.store.ingest_text(
             kb["id"],
             source_name="质量.txt",
-            text="科室实施持续性质量改进项目，优化护理流程。",
+            text="机构实施持续性质量改进项目，优化服务流程。",
             embed_fn=concept_embed,
             embedding_model="concept-v1",
         )
@@ -560,22 +560,22 @@ class HybridSearchTests(RAGStoreTestCase):
         kb_id = self._make_hybrid_kb()
         # 查询与文档零字面重合：只有向量能召回，得分 = 0.7 * 1.0 + 0.3 * 0。
         hits = self.store.query(
-            [kb_id], "患者体验", top_k=5, embed_fn=concept_embed, embedding_model="concept-v1"
+            [kb_id], "用户评价", top_k=5, embed_fn=concept_embed, embedding_model="concept-v1"
         )
         self.assertEqual(len(hits), 1)
-        self.assertEqual(hits[0]["source_name"], "满意度.txt")
+        self.assertEqual(hits[0]["source_name"], "服务质量.txt")
         self.assertEqual(hits[0]["mode"], "hybrid")
         self.assertFalse(hits[0]["model_mismatch"])
         self.assertAlmostEqual(hits[0]["score"], 0.7, places=5)
         # 不提供 embed_fn 时只有词法，语义同义改写无法召回。
-        self.assertEqual(self.store.query([kb_id], "患者体验", top_k=5), [])
+        self.assertEqual(self.store.query([kb_id], "用户评价", top_k=5), [])
 
         # 有字面重合时：hybrid = 0.7 * cosine(1.0) + 0.3 * lexical。
-        pure = {item["chunk_id"]: item for item in self.store.query([kb_id], "满意度", top_k=5)}
+        pure = {item["chunk_id"]: item for item in self.store.query([kb_id], "服务质量", top_k=5)}
         hybrid = {
             item["chunk_id"]: item
             for item in self.store.query(
-                [kb_id], "满意度", top_k=5, embed_fn=concept_embed, embedding_model="concept-v1"
+                [kb_id], "服务质量", top_k=5, embed_fn=concept_embed, embedding_model="concept-v1"
             )
         }
         best = max(hybrid.values(), key=lambda item: item["score"])
@@ -589,9 +589,9 @@ class HybridSearchTests(RAGStoreTestCase):
     def test_model_mismatch_falls_back_to_lexical(self):
         kb_id = self._make_hybrid_kb()
         mismatched = self.store.query(
-            [kb_id], "满意度", top_k=5, embed_fn=concept_embed, embedding_model="concept-v2"
+            [kb_id], "服务质量", top_k=5, embed_fn=concept_embed, embedding_model="concept-v2"
         )
-        pure = {item["chunk_id"]: item for item in self.store.query([kb_id], "满意度", top_k=5)}
+        pure = {item["chunk_id"]: item for item in self.store.query([kb_id], "服务质量", top_k=5)}
         self.assertTrue(mismatched)
         for item in mismatched:
             self.assertTrue(item["model_mismatch"])
@@ -600,13 +600,13 @@ class HybridSearchTests(RAGStoreTestCase):
         # 模型不匹配时不使用向量，语义同义改写召回为空。
         self.assertEqual(
             self.store.query(
-                [kb_id], "患者体验", top_k=5, embed_fn=concept_embed, embedding_model="concept-v2"
+                [kb_id], "用户评价", top_k=5, embed_fn=concept_embed, embedding_model="concept-v2"
             ),
             [],
         )
         # 匹配模型时恢复正常 hybrid。
         matched = self.store.query(
-            [kb_id], "患者体验", top_k=5, embed_fn=concept_embed, embedding_model="concept-v1"
+            [kb_id], "用户评价", top_k=5, embed_fn=concept_embed, embedding_model="concept-v1"
         )
         self.assertEqual(len(matched), 1)
         self.assertFalse(matched[0]["model_mismatch"])
@@ -619,23 +619,23 @@ class HybridSearchTests(RAGStoreTestCase):
         self.store.ingest_text(
             kb["id"],
             source_name="heading.txt",
-            text="## 护理满意度\n\n本次调查共回收有效问卷 196 份。\n",
+            text="## 服务质量\n\n本次调查共回收有效问卷 196 份。\n",
             embed_fn=concept_embed,
             embedding_model="concept-v1",
         )
-        # 正文不含“满意”，但标题含“满意度”，嵌入文本带标题才能被语义召回。
+        # 正文不含“评价”，但标题含“服务质量”，嵌入文本带标题才能被语义召回。
         hits = self.store.query(
-            [kb["id"]], "患者体验", top_k=3, embed_fn=concept_embed, embedding_model="concept-v1"
+            [kb["id"]], "用户评价", top_k=3, embed_fn=concept_embed, embedding_model="concept-v1"
         )
         self.assertEqual(len(hits), 1)
-        self.assertEqual(hits[0]["heading"], "护理满意度")
-        self.assertNotIn("护理满意度", hits[0]["content"])
+        self.assertEqual(hits[0]["heading"], "服务质量")
+        self.assertNotIn("服务质量", hits[0]["content"])
         self.assertEqual(hits[0]["mode"], "hybrid")
 
     def test_query_embed_failure_falls_back_to_lexical(self):
         kb_id = self._make_hybrid_kb()
         hits = self.store.query(
-            [kb_id], "满意度", top_k=5, embed_fn=failing_embed, embedding_model="concept-v1"
+            [kb_id], "服务质量", top_k=5, embed_fn=failing_embed, embedding_model="concept-v1"
         )
         self.assertTrue(hits)
         self.assertTrue(all(item["mode"] == "lexical" for item in hits))
@@ -644,10 +644,10 @@ class HybridSearchTests(RAGStoreTestCase):
     def test_mixed_kbs_lexical_and_hybrid(self):
         kb_hybrid = self._make_hybrid_kb()
         kb_lexical = self.store.create_kb("纯词法库")["id"]
-        self.store.ingest_text(kb_lexical, source_name="lex.txt", text="满意度的另一种文字记录。")
+        self.store.ingest_text(kb_lexical, source_name="lex.txt", text="服务质量的另一种文字记录。")
         hits = self.store.query(
             [kb_hybrid, kb_lexical],
-            "满意度",
+            "服务质量",
             top_k=10,
             embed_fn=concept_embed,
             embedding_model="concept-v1",
@@ -662,10 +662,10 @@ class HybridSearchTests(RAGStoreTestCase):
 class ReindexTests(RAGStoreTestCase):
     def test_reindex_adds_vectors_and_updates_model(self):
         kb = self.store.create_kb("待建索引库")
-        self.store.ingest_text(kb["id"], source_name="满意度.txt", text=HYBRID_DOC)
-        self.store.ingest_text(kb["id"], source_name="质量.txt", text="科室实施持续性质量改进项目。")
+        self.store.ingest_text(kb["id"], source_name="服务质量.txt", text=HYBRID_DOC)
+        self.store.ingest_text(kb["id"], source_name="质量.txt", text="机构实施持续性质量改进项目。")
         self.assertFalse(self.store.list_kbs()[0]["has_vectors"])
-        self.assertEqual(self.store.query([kb["id"]], "患者体验"), [])
+        self.assertEqual(self.store.query([kb["id"]], "用户评价"), [])
 
         stats = self.store.reindex_kb(kb["id"], embed_fn=concept_embed, embedding_model="concept-v1")
         self.assertEqual(stats["kb_id"], kb["id"])
@@ -684,9 +684,9 @@ class ReindexTests(RAGStoreTestCase):
         self.assertTrue(all(doc["has_vectors"] for doc in self.store.list_documents(kb["id"])))
 
         hits = self.store.query(
-            [kb["id"]], "患者体验", top_k=5, embed_fn=concept_embed, embedding_model="concept-v1"
+            [kb["id"]], "用户评价", top_k=5, embed_fn=concept_embed, embedding_model="concept-v1"
         )
-        self.assertEqual([h["source_name"] for h in hits], ["满意度.txt"])
+        self.assertEqual([h["source_name"] for h in hits], ["服务质量.txt"])
         self.assertEqual(hits[0]["mode"], "hybrid")
 
         # 换模型重建后：旧模型查询降到词法，新模型 hybrid 正常。
@@ -694,18 +694,18 @@ class ReindexTests(RAGStoreTestCase):
         self.assertEqual(stats["embedding_model"], "concept-v2")
         self.assertTrue(stats["embedded"])
         old = self.store.query(
-            [kb["id"]], "满意度", top_k=5, embed_fn=concept_embed, embedding_model="concept-v1"
+            [kb["id"]], "服务质量", top_k=5, embed_fn=concept_embed, embedding_model="concept-v1"
         )
         self.assertTrue(old and all(item["model_mismatch"] and item["mode"] == "lexical" for item in old))
         new = self.store.query(
-            [kb["id"]], "患者体验", top_k=5, embed_fn=concept_embed, embedding_model="concept-v2"
+            [kb["id"]], "用户评价", top_k=5, embed_fn=concept_embed, embedding_model="concept-v2"
         )
         self.assertEqual(len(new), 1)
 
     def test_reindex_failure_clears_vectors_and_warns(self):
         kb = self.store.create_kb("重建失败库")
         self.store.ingest_text(
-            kb["id"], source_name="满意度.txt", text=HYBRID_DOC,
+            kb["id"], source_name="服务质量.txt", text=HYBRID_DOC,
             embed_fn=concept_embed, embedding_model="concept-v1",
         )
         stats = self.store.reindex_kb(kb["id"], embed_fn=failing_embed, embedding_model="concept-v2")
@@ -720,12 +720,12 @@ class ReindexTests(RAGStoreTestCase):
         # 旧向量已清空，不再有语义召回；词法仍可用。
         self.assertEqual(
             self.store.query(
-                [kb["id"]], "患者体验", top_k=5, embed_fn=concept_embed, embedding_model="concept-v1"
+                [kb["id"]], "用户评价", top_k=5, embed_fn=concept_embed, embedding_model="concept-v1"
             ),
             [],
         )
         hits = self.store.query(
-            [kb["id"]], "满意度", top_k=5, embed_fn=concept_embed, embedding_model="concept-v1"
+            [kb["id"]], "服务质量", top_k=5, embed_fn=concept_embed, embedding_model="concept-v1"
         )
         self.assertTrue(hits)
         self.assertTrue(all(h["mode"] == "lexical" for h in hits))
@@ -746,11 +746,11 @@ class DeletionTests(RAGStoreTestCase):
     def test_delete_document_cascades_chunks_and_fts(self):
         kb = self.store.create_kb("删除测试")
         first = self.store.ingest_text(
-            kb["id"], source_name="a.txt", text="一、资料与方法\n\n患者护理满意度较高。\n",
+            kb["id"], source_name="a.txt", text="一、资料与方法\n\n用户对服务质量评价较高。\n",
             embed_fn=keyword_embed, embedding_model="kw-v1",
         )
         second = self.store.ingest_text(
-            kb["id"], source_name="b.txt", text="二、结果\n\n护理满意度持续提升。\n",
+            kb["id"], source_name="b.txt", text="二、结果\n\n服务质量持续提升。\n",
             embed_fn=keyword_embed, embedding_model="kw-v1",
         )
         self.assertEqual(self._raw_counts()["chunks"], 2)
@@ -771,7 +771,7 @@ class DeletionTests(RAGStoreTestCase):
         self.assertEqual(info["chunk_count"], 1)
         self.assertTrue(info["has_vectors"])
         # 被删文档的文本不再可检索；另一篇保留。
-        hits = self.store.query([kb["id"]], "护理满意度", top_k=5)
+        hits = self.store.query([kb["id"]], "服务质量", top_k=5)
         self.assertEqual([h["source_name"] for h in hits], ["b.txt"])
         conn = sqlite3.connect(str(self.db_path))
         try:
@@ -788,7 +788,7 @@ class DeletionTests(RAGStoreTestCase):
         kb2 = self.store.create_kb("库二")
         for kb in (kb1, kb2):
             self.store.ingest_text(
-                kb["id"], source_name="a.txt", text="一、资料与方法\n\n患者护理满意度较高。\n",
+                kb["id"], source_name="a.txt", text="一、资料与方法\n\n用户对服务质量评价较高。\n",
                 embed_fn=keyword_embed, embedding_model="kw-v1",
             )
         before = self._raw_counts()
@@ -805,9 +805,9 @@ class DeletionTests(RAGStoreTestCase):
         self.assertEqual(after["chunks"], 1)
         self.assertEqual(after["chunks_fts"], 1)
         self.assertEqual(self.store.list_documents(kb1["id"]), [])
-        self.assertEqual(self.store.query([kb1["id"]], "护理满意度"), [])
+        self.assertEqual(self.store.query([kb1["id"]], "服务质量"), [])
         self.assertEqual([k["id"] for k in self.store.list_kbs()], [kb2["id"]])
-        self.assertEqual(self.store.query([kb2["id"]], "护理满意度")[0]["source_name"], "a.txt")
+        self.assertEqual(self.store.query([kb2["id"]], "服务质量")[0]["source_name"], "a.txt")
 
         conn = sqlite3.connect(str(self.db_path))
         try:
@@ -830,7 +830,7 @@ class ConcurrencyTests(RAGStoreTestCase):
         kb = self.store.create_kb("并发库")
 
         def worker(index: int) -> tuple[int, int]:
-            text = f"第 {index} 篇：患者护理满意度较高，科室实施持续性质量改进。"
+            text = f"第 {index} 篇：用户对服务质量评价较高，机构实施持续性质量改进。"
             result = self.store.ingest_text(
                 kb["id"],
                 source_name=f"doc-{index}.txt",
@@ -839,7 +839,7 @@ class ConcurrencyTests(RAGStoreTestCase):
                 embedding_model="kw-v1",
             )
             hits = self.store.query(
-                [kb["id"]], "护理满意度", top_k=5, embed_fn=keyword_embed, embedding_model="kw-v1"
+                [kb["id"]], "服务质量", top_k=5, embed_fn=keyword_embed, embedding_model="kw-v1"
             )
             return result["chunk_count"], len(hits)
 

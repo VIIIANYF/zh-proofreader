@@ -3,9 +3,9 @@
         <tabs>
             <tab id="zhproofTab" label="校对助手">
                 <group id="zhproofGroup" label="zhproof">
-                    <button id="btnOpenPane" label="打开校对面板" onAction="OnAction" getEnabled="OnGetEnabled" visible="true" size="large"/>
-                    <button id="btnProofSelection" label="校对选中" onAction="OnAction" getEnabled="OnGetEnabled" visible="true" size="large"/>
-                    <button id="btnProofFull" label="校对全文" onAction="OnAction" getEnabled="OnGetEnabled" visible="true" size="large"/>
+                    <button id="btnOpenPane" label="打开校对面板" onAction="OnAction" getEnabled="OnGetEnabled" getImage="GetImage" visible="true" size="large"/>
+                    <button id="btnProofSelection" label="校对选中" onAction="OnAction" getEnabled="OnGetEnabled" getImage="GetImage" visible="true" size="large"/>
+                    <button id="btnProofFull" label="校对全文" onAction="OnAction" getEnabled="OnGetEnabled" getImage="GetImage" visible="true" size="large"/>
                 </group>
             </tab>
         </tabs>

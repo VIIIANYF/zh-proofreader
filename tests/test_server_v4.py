@@ -1,4 +1,4 @@
-"""v0.4.0 HTTP/SSE API 回归测试：提示词 / embedding / 知识库 / 修订解析 / 护理审稿。"""
+"""v0.4.0 HTTP/SSE API 回归测试：提示词 / embedding / 知识库 / 修订解析 / 通用审稿。"""
 
 from __future__ import annotations
 
@@ -98,7 +98,7 @@ def _fake_vector(text: str, dims: int) -> list[float]:
     value = str(text)
     vector = [
         1.0 if "统计" in value else 0.0,
-        1.0 if "护理" in value else 0.0,
+        1.0 if "质检" in value else 0.0,
         0.25,
         float(len(value) % 7) / 10.0,
     ]
@@ -135,17 +135,16 @@ class _EmbeddingHandler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
 
-class _FakeNursingAgent:
-    """脚本化的护理审稿 Agent：验证 reasoning→thinking 与事件透传。"""
+class _FakeGeneralAgent:
+    """脚本化的通用审稿 Agent：验证 reasoning→thinking 与参数透传。"""
 
-    instances: list["_FakeNursingAgent"] = []
+    instances: list["_FakeGeneralAgent"] = []
     fail = False
-    last_overrides: dict | None = None
-    last_provider: object = None
+    last_call: dict = {}
 
-    def __init__(self, skill_dir: str = "") -> None:
-        self.skill_dir = str(skill_dir or "")
-        _FakeNursingAgent.instances.append(self)
+    def __init__(self, doc_type: str = "academic_paper") -> None:
+        self.doc_type = doc_type
+        _FakeGeneralAgent.instances.append(self)
 
     def review(
         self,
@@ -154,42 +153,67 @@ class _FakeNursingAgent:
         docx_path=None,
         blocks=None,
         tables=None,
+        doc_type=None,
         overrides=None,
         on_event=None,
     ):
-        _FakeNursingAgent.last_overrides = overrides
-        _FakeNursingAgent.last_provider = provider
+        _FakeGeneralAgent.last_call = {
+            "provider": provider,
+            "docx_path": docx_path,
+            "blocks": blocks,
+            "tables": tables,
+            "doc_type": doc_type,
+            "overrides": overrides,
+        }
         if on_event is not None:
             on_event("status", {"stage": "stage1", "message": "阶段 1/3：模型审读全文"})
-            on_event("reasoning", {"stage": "stage1", "text": "正在核对统计量"})
+            on_event("reasoning", {"stage": "stage1", "text": "正在梳理论证链条"})
             on_event(
                 "extract",
-                {"source_mode": "live_blocks", "revisions": {}, "block_count": 1},
+                {
+                    "review_mode": "general",
+                    "source_mode": "live_blocks",
+                    "revisions": {},
+                    "block_count": 1,
+                },
             )
             on_event("verify_stats", {"results": [], "count": 0})
             on_event("verify_search", {"results": {}, "queries": []})
-        if _FakeNursingAgent.fail:
-            raise PipelineError("模拟审稿失败")
+            on_event("verify_consistency", {"results": [], "count": 3, "coverage": {}})
+            on_event("reasoning", {"stage": "stage3", "text": "正在汇总通用科学性审校意见"})
+        if _FakeGeneralAgent.fail:
+            raise PipelineError("模拟通用审稿失败")
         return {
             "ok": True,
-            "markdown": "## 修改意见\n\n### 一、数据与科学性\n- 无（已核：脚本复算）\n",
+            "review_mode": "general",
+            "doc_type": doc_type or self.doc_type,
+            "markdown": "## 通用科学性审校意见\n\n### 一、逻辑严密性\n- 无（已核：脚本返回）\n",
             "comments": [
                 {
-                    "id": "C01",
-                    "category": "数据与科学性",
+                    "id": "G01",
+                    "category": "逻辑严密性",
+                    "severity": "medium",
                     "target_id": "P001",
-                    "anchor_text": "93.75%",
-                    "comment": "请核对总有效率计算。",
+                    "anchor_text": "因果推断",
+                    "comment": "请补充因果推断的对照证据。",
                     "fixable": False,
                     "comment_only": True,
                 }
             ],
             "stats_results": [],
             "search_results": {},
+            "consistency_results": [],
+            "coverage": {"source_mode": "live_blocks"},
+            "limitations": [],
+            "technical_gate": {"ok": True, "total": 1},
+            "summary": {
+                "total": 1,
+                "by_severity": {"high": 0, "medium": 1, "low": 0},
+                "by_category": {"逻辑严密性": 1},
+            },
             "revisions": {},
             "source_mode": "live_blocks",
-            "skill_source": "configured",
-            "reasoning": "正在核对统计量",
+            "reasoning": "正在梳理论证链条\n\n正在汇总通用科学性审校意见",
             "warnings": [],
         }
 
@@ -208,7 +232,6 @@ class ServerV4Tests(unittest.TestCase):
                     "active_provider": "mock",
                     "providers": [{"id": "mock", "type": "mock", "display_name": "Mock"}],
                     "embedding": {"timeout_seconds": 3},
-                    "review": {"nursing_skill_dir": ""},
                 },
                 ensure_ascii=False,
             ),
@@ -229,8 +252,9 @@ class ServerV4Tests(unittest.TestCase):
         self.server.shutdown()
         self.server.server_close()
         self.thread.join(timeout=5)
-        _FakeNursingAgent.fail = False
-        _FakeNursingAgent.instances.clear()
+        _FakeGeneralAgent.fail = False
+        _FakeGeneralAgent.instances.clear()
+        _FakeGeneralAgent.last_call = {}
         self.temp.cleanup()
 
     # 1. health ------------------------------------------------------------
@@ -238,15 +262,70 @@ class ServerV4Tests(unittest.TestCase):
         status, payload = _request(self.base + "/health")
         self.assertEqual(status, 200)
         self.assertTrue(payload["ok"])
-        self.assertEqual(payload["version"], "0.4.1")
+        self.assertEqual(payload["version"], "0.5.0")
         self.assertEqual(
             payload["capabilities"],
-            ["sse", "thinking", "rag", "accepted_docx", "nursing_review"],
+            [
+                "sse",
+                "thinking",
+                "rag",
+                "accepted_docx",
+                "provider_presets",
+                "list_models",
+                "general_review",
+            ],
         )
         # 既有字段保持不变
         for key in ("service", "active_provider", "providers", "token_required", "warnings"):
             self.assertIn(key, payload)
         self.assertEqual(payload["active_provider"], "mock")
+
+    def test_review_modes_endpoint(self):
+        status, payload = _request(self.base + "/review/modes")
+        self.assertEqual(status, 200)
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["default_mode"], "general")
+        modes = payload["modes"]
+        self.assertEqual([mode["id"] for mode in modes], ["general"])
+        by_id = {mode["id"]: mode for mode in modes}
+        expected_keys = {
+            "id",
+            "version",
+            "label",
+            "short_label",
+            "categories",
+            "severities",
+            "doc_types",
+            "description",
+        }
+        for mode in modes:
+            self.assertEqual(set(mode), expected_keys, mode.get("id"))
+        self.assertEqual(
+            by_id["general"]["categories"],
+            [
+                "逻辑严密性",
+                "论点与论据一致性",
+                "数据与事实表述准确性",
+                "前后矛盾",
+                "通用学术规范",
+            ],
+        )
+        self.assertEqual(
+            [item["code"] for item in by_id["general"]["severities"]],
+            ["high", "medium", "low"],
+        )
+        self.assertIn(
+            "academic_paper", {item["id"] for item in by_id["general"]["doc_types"]}
+        )
+
+        # 接口需要授权：开启 token 后缺 token 返回 401，带正确 token 正常返回
+        self.server.token = "test-token"
+        with self.assertRaises(urllib.error.HTTPError) as context:
+            _request(self.base + "/review/modes")
+        self.assertEqual(context.exception.code, 401)
+        status, authorized = _request(self.base + "/review/modes", token="test-token")
+        self.assertEqual(status, 200)
+        self.assertEqual([mode["id"] for mode in authorized["modes"]], ["general"])
 
     # 2. /check/stream ------------------------------------------------------
     def test_check_stream_with_mock_and_custom_prompt_preset(self):
@@ -511,51 +590,17 @@ class ServerV4Tests(unittest.TestCase):
             embed_server.server_close()
             embed_thread.join(timeout=5)
 
-    # 5. review config ------------------------------------------------------
-    def test_review_config_get_and_post(self):
-        status, payload = _request(self.base + "/review/config")
-        self.assertEqual(status, 200)
-        self.assertTrue(payload["ok"])
-        self.assertEqual(payload["review"]["nursing_skill_dir"], "")
-        for key in ("source", "found", "path"):
-            self.assertIn(key, payload["skill"])
-
-        skill_dir = self.root / "nursing-manuscript-annotation"
-        (skill_dir / "references").mkdir(parents=True)
-        (skill_dir / "SKILL.md").write_text("# skill\n", encoding="utf-8")
-        (skill_dir / "references" / "review-rules.md").write_text(
-            "# 审核规则\n", encoding="utf-8"
-        )
-        (skill_dir / "references" / "comment-style.md").write_text(
-            "# 批注风格\n", encoding="utf-8"
-        )
-        status, updated = _request(
-            self.base + "/review/config",
-            method="POST",
-            payload={"nursing_skill_dir": str(skill_dir)},
-        )
-        self.assertEqual(status, 200)
-        self.assertTrue(updated["ok"])
-        self.assertEqual(updated["review"]["nursing_skill_dir"], str(skill_dir))
-        self.assertTrue(updated["skill"]["found"])
-        self.assertEqual(updated["skill"]["source"], "configured")
-        self.assertEqual(Path(updated["skill"]["path"]), skill_dir)
-
-        status, reloaded = _request(self.base + "/review/config")
-        self.assertEqual(reloaded["review"]["nursing_skill_dir"], str(skill_dir))
-        self.assertTrue(reloaded["skill"]["found"])
-
-    # 6. knowledge base -----------------------------------------------------
+    # 5. knowledge base -----------------------------------------------------
     def test_kb_create_import_query_list_delete(self):
         status, created = _request(
             self.base + "/kb/create",
             method="POST",
-            payload={"name": "护理规范库", "description": "单测知识库"},
+            payload={"name": "质检规范库", "description": "单测知识库"},
         )
         self.assertEqual(status, 200)
         self.assertTrue(created["ok"])
         kb = created["kb"]
-        self.assertEqual(kb["name"], "护理规范库")
+        self.assertEqual(kb["name"], "质检规范库")
         kb_id = kb["id"]
 
         status, listed = _request(self.base + "/kb")
@@ -569,7 +614,7 @@ class ServerV4Tests(unittest.TestCase):
             payload={
                 "kb_id": kb_id,
                 "source_name": "粘贴规范.txt",
-                "text": "统计结果应保留 χ² 与 ±SD，P<0.05；护理研究需遵循伦理审批。",
+                "text": "统计结果应保留 χ² 与 ±SD，P<0.05；质检研究需遵循流程审批。",
             },
         )
         self.assertEqual(status, 200)
@@ -581,7 +626,7 @@ class ServerV4Tests(unittest.TestCase):
         # 导入 .docx
         kb_docx = _make_docx(
             self.root / "kb_doc.docx",
-            ["循证护理与统计复检要求。", "护理知识库文档：统计结果需复核。"],
+            ["标准质检与统计复检要求。", "质检知识库文档：统计结果需复核。"],
         )
         status, imported_docx = _request(
             self.base + "/kb/import",
@@ -665,7 +710,7 @@ class ServerV4Tests(unittest.TestCase):
                 payload={
                     "kb_id": kb_id,
                     "source_name": "向量规范.txt",
-                    "text": "统计结果应保留 χ² 与 ±SD，护理研究需规范报告。",
+                    "text": "统计结果应保留 χ² 与 ±SD，质检研究需规范报告。",
                 },
             )
             self.assertEqual(status, 200)
@@ -686,7 +731,7 @@ class ServerV4Tests(unittest.TestCase):
             status, queried = _request(
                 self.base + "/kb/query",
                 method="POST",
-                payload={"kb_ids": [kb_id], "query": "统计 护理", "top_k": 2},
+                payload={"kb_ids": [kb_id], "query": "统计 质检", "top_k": 2},
             )
             self.assertEqual(status, 200)
             self.assertTrue(queried["results"])
@@ -697,7 +742,7 @@ class ServerV4Tests(unittest.TestCase):
             embed_server.server_close()
             embed_thread.join(timeout=5)
 
-    # 7. docx extract -------------------------------------------------------
+    # 6. docx extract -------------------------------------------------------
     def test_docx_extract_accepts_insertions_and_drops_deletions(self):
         docx_path = _make_tracked_docx(self.root / "tracked.docx")
         status, payload = _request(
@@ -729,27 +774,27 @@ class ServerV4Tests(unittest.TestCase):
             )
         self.assertEqual(context.exception.code, 400)
 
-    # 8. nursing review -----------------------------------------------------
-    def test_nursing_stream_maps_reasoning_to_thinking(self):
-        skill_dir = self.root / "skill-override"
-        skill_dir.mkdir()
-
-        with mock.patch("zhproof.server.NursingReviewAgent", _FakeNursingAgent):
+    # 7. general review ----------------------------------------------------
+    def test_general_review_stream_maps_reasoning_to_thinking(self):
+        payload = {
+            "provider_id": "mock",
+            "blocks": [
+                {"index": 0, "text": "本文使用 LSTM 模型预测轨道交通能耗，误差降低 35%。"}
+            ],
+            "doc_type": "research_report",
+            "options": {
+                "thinking_mode": "enabled",
+                "reasoning_effort": "high",
+                "thinking_dialect": "deepseek",
+                "doc_type": "technical_doc",
+            },
+        }
+        with mock.patch("zhproof.server.GeneralScientificReviewAgent", _FakeGeneralAgent):
             status, content_type, events = _sse_post(
-                self.base + "/review/nursing/stream",
-                {
-                    "provider_id": "mock",
-                    "blocks": [{"index": 0, "text": "护理研究结果显示总有效率为 93.75%。"}],
-                    "options": {
-                        "thinking_mode": "enabled",
-                        "reasoning_effort": "high",
-                        "thinking_dialect": "dashscope",
-                    },
-                    "skill_dir": str(skill_dir),
-                },
+                self.base + "/review/general/stream", payload
             )
         self.assertEqual(status, 200)
-        self.assertTrue(content_type.startswith("text/event-stream"))
+        self.assertTrue(content_type.startswith("text/event-stream"), content_type)
         names = [name for name, _data in events]
         self.assertEqual(names[0], "status")
         self.assertIn("thinking", names)
@@ -757,79 +802,163 @@ class ServerV4Tests(unittest.TestCase):
         self.assertIn("extract", names)
         self.assertIn("verify_stats", names)
         self.assertIn("verify_search", names)
+        self.assertIn("verify_consistency", names)
         self.assertEqual(names[-1], "done")
         self.assertLess(names.index("result"), names.index("done"))
         thinking = [data for name, data in events if name == "thinking"]
-        self.assertEqual(thinking[0], {"stage": "stage1", "text": "正在核对统计量"})
+        self.assertEqual(
+            thinking[0], {"stage": "stage1", "text": "正在梳理论证链条"}
+        )
+        self.assertEqual(thinking[1]["stage"], "stage3")
         data_by_name = dict(events)
         self.assertTrue(data_by_name["result"]["ok"])
-        self.assertTrue(data_by_name["result"]["comments"])
+        result = data_by_name["result"]
+        self.assertEqual(result["review_mode"], "general")
+        self.assertEqual(result["doc_type"], "research_report")
+        self.assertTrue(result["comments"])
         self.assertTrue(data_by_name["done"]["ok"])
 
-        agent = _FakeNursingAgent.instances[-1]
-        self.assertEqual(agent.skill_dir, str(skill_dir))
+        # 顶层 doc_type 优先于 options.doc_type；thinking 选项作为 overrides 透传
+        self.assertEqual(_FakeGeneralAgent.instances[-1].doc_type, "research_report")
+        last_call = _FakeGeneralAgent.last_call
+        self.assertEqual(last_call["doc_type"], "research_report")
         self.assertEqual(
-            _FakeNursingAgent.last_overrides,
+            last_call["overrides"],
             {
                 "thinking_mode": "enabled",
                 "reasoning_effort": "high",
-                "thinking_dialect": "dashscope",
+                "thinking_dialect": "deepseek",
             },
         )
+        self.assertEqual(last_call["blocks"], payload["blocks"])
 
-        # 未传 skill_dir 时回落到 review.nursing_skill_dir
-        configured_dir = self.root / "configured-skill"
-        configured_dir.mkdir()
-        status, updated = _request(
-            self.base + "/review/config",
-            method="POST",
-            payload={"nursing_skill_dir": str(configured_dir)},
-        )
-        self.assertEqual(status, 200)
-        with mock.patch("zhproof.server.NursingReviewAgent", _FakeNursingAgent):
+        # 失败路径：error + done(ok=False)，不发 result
+        _FakeGeneralAgent.fail = True
+        with mock.patch("zhproof.server.GeneralScientificReviewAgent", _FakeGeneralAgent):
             status, _ct, events = _sse_post(
-                self.base + "/review/nursing/stream",
-                {"provider_id": "mock", "blocks": [{"index": 0, "text": "护理文本"}]},
-            )
-        self.assertEqual(status, 200)
-        self.assertEqual(_FakeNursingAgent.instances[-1].skill_dir, str(configured_dir))
-        self.assertEqual(dict(events)["done"], {"ok": True})
-
-        # 失败路径：error + done(ok=False)
-        _FakeNursingAgent.fail = True
-        with mock.patch("zhproof.server.NursingReviewAgent", _FakeNursingAgent):
-            status, _ct, events = _sse_post(
-                self.base + "/review/nursing/stream",
-                {"provider_id": "mock", "blocks": [{"index": 0, "text": "护理文本"}]},
+                self.base + "/review/general/stream",
+                {"provider_id": "mock", "blocks": [{"index": 0, "text": "通用文本"}]},
             )
         self.assertEqual(status, 200)
         names = [name for name, _data in events]
         self.assertEqual(names[-2:], ["error", "done"])
-        failed = dict(events)
-        self.assertIn("模拟审稿失败", failed["error"]["error"])
-        self.assertFalse(failed["done"]["ok"])
         self.assertNotIn("result", names)
+        self.assertIn("模拟通用审稿失败", dict(events)["error"]["error"])
+        self.assertFalse(dict(events)["done"]["ok"])
+        _FakeGeneralAgent.fail = False
 
-    def test_nursing_export_comments_creates_copy_without_touching_original(self):
+        # docx_path 仅空白且提供了 blocks 时按 None 处理（走实时块模式）
+        with mock.patch("zhproof.server.GeneralScientificReviewAgent", _FakeGeneralAgent):
+            status, _ct, events = _sse_post(
+                self.base + "/review/general/stream",
+                {
+                    "provider_id": "mock",
+                    "docx_path": "   ",
+                    "blocks": [{"index": 0, "text": "实时块文本"}],
+                },
+            )
+        self.assertEqual(status, 200)
+        self.assertIsNone(_FakeGeneralAgent.last_call["docx_path"])
+        self.assertEqual(
+            _FakeGeneralAgent.last_call["blocks"], [{"index": 0, "text": "实时块文本"}]
+        )
+        self.assertTrue(dict(events)["done"]["ok"])
+
+        # 缺少 docx_path 且 blocks 为空 → HTTP 400 JSON 错误（SSE 尚未开始）
+        with mock.patch("zhproof.server.GeneralScientificReviewAgent", _FakeGeneralAgent):
+            with self.assertRaises(urllib.error.HTTPError) as context:
+                _sse_post(
+                    self.base + "/review/general/stream",
+                    {"provider_id": "mock", "docx_path": "", "blocks": []},
+                )
+        self.assertEqual(context.exception.code, 400)
+        body = json.loads(context.exception.read().decode("utf-8"))
+        self.assertFalse(body["ok"])
+        self.assertIn("必须提供 docx_path 或非空的 blocks", body["error"])
+
+    def test_general_review_stream_and_unified_dispatcher(self):
+        block_payload = {
+            "provider_id": "mock",
+            "blocks": [{"index": 0, "text": "仅供测试的文档文本。"}],
+        }
+        with mock.patch("zhproof.server.GeneralScientificReviewAgent", _FakeGeneralAgent):
+            # 省略 mode → 默认走通用审稿
+            status, _ct, events = _sse_post(self.base + "/review/stream", block_payload)
+            self.assertEqual(status, 200)
+            self.assertEqual(len(_FakeGeneralAgent.instances), 1)
+            data_by_name = dict(events)
+            self.assertEqual(data_by_name["result"]["review_mode"], "general")
+            self.assertEqual(data_by_name["result"]["doc_type"], "academic_paper")
+            self.assertTrue(data_by_name["done"]["ok"])
+            self.assertEqual(
+                {name for name, _data in events} & {"thinking", "verify_consistency"},
+                {"thinking", "verify_consistency"},
+            )
+
+            # mode="general" → 通用 Agent，doc_type 透传
+            _FakeGeneralAgent.instances.clear()
+            status, _ct, events = _sse_post(
+                self.base + "/review/stream",
+                {**block_payload, "mode": "general", "doc_type": "thesis_review"},
+            )
+            self.assertEqual(status, 200)
+            self.assertEqual(len(_FakeGeneralAgent.instances), 1)
+            data_by_name = dict(events)
+            self.assertEqual(data_by_name["result"]["review_mode"], "general")
+            self.assertEqual(data_by_name["result"]["doc_type"], "thesis_review")
+            self.assertTrue(data_by_name["done"]["ok"])
+            self.assertEqual(_FakeGeneralAgent.last_call["doc_type"], "thesis_review")
+
+            # 兼容 review_mode 字段名与大小写/空白
+            _FakeGeneralAgent.instances.clear()
+            status, _ct, events = _sse_post(
+                self.base + "/review/stream",
+                {**block_payload, "review_mode": "  GENERAL  "},
+            )
+            self.assertEqual(status, 200)
+            self.assertEqual(len(_FakeGeneralAgent.instances), 1)
+            self.assertEqual(dict(events)["result"]["review_mode"], "general")
+            self.assertEqual(_FakeGeneralAgent.last_call["doc_type"], "academic_paper")
+
+            # 非法 mode → HTTP 400 JSON 错误，禁止静默回落
+            for invalid_mode in ("unknown_mode", "general2"):
+                _FakeGeneralAgent.instances.clear()
+                with self.assertRaises(urllib.error.HTTPError) as context:
+                    _sse_post(
+                        self.base + "/review/stream",
+                        {**block_payload, "mode": invalid_mode},
+                    )
+                self.assertEqual(context.exception.code, 400)
+                body = json.loads(context.exception.read().decode("utf-8"))
+                self.assertFalse(body["ok"])
+                self.assertIn(invalid_mode, body["error"])
+                self.assertIn("general", body["error"])
+                self.assertIn("仅支持 general", body["error"])
+                self.assertEqual(_FakeGeneralAgent.instances, [])
+
+    def test_general_export_comments_endpoint(self):
         docx_path = _make_docx(
-            self.root / "护理稿件.docx",
-            ["护理研究结果显示总有效率为 93.75%。", "对照组与观察组比较差异有统计学意义。"],
+            self.root / "通用稿件.docx",
+            ["本文构建 LSTM 模型预测轨道交通能耗。", "表1显示随机森林误差高于 LSTM。"],
         )
         original_bytes = docx_path.read_bytes()
         original_hash = hashlib.sha256(original_bytes).hexdigest()
         comments = [
             {
-                "id": "C01",
-                "category": "数据与科学性",
+                "id": "G01",
+                "category": "逻辑严密性",
+                "severity": "high",
                 "target_id": "P001",
-                "anchor_text": "93.75%",
-                "comment": "请核对总有效率计算。",
-                "author": "审稿专家",
+                "anchor_text": "LSTM",
+                "comment": "由模型误差较低直接推出因果结论，论证跳跃，请补充对照实验。",
+                "author": "科学性审校",
                 "initials": "审",
+                "fixable": False,
+                "comment_only": True,
             }
         ]
         status, payload = _request(
-            self.base + "/review/nursing/export-comments",
+            self.base + "/review/export-comments",
             method="POST",
             payload={"docx_path": str(docx_path), "comments": comments},
         )
@@ -839,7 +968,7 @@ class ServerV4Tests(unittest.TestCase):
         self.assertEqual(payload["anchored"], 1)
         self.assertIn("fallbacks", payload)
         output_path = Path(payload["output_path"])
-        self.assertEqual(output_path.name, "护理稿件_批注版.docx")
+        self.assertEqual(output_path.name, "通用稿件_批注版.docx")
         self.assertTrue(output_path.is_file())
         self.assertNotEqual(output_path, docx_path)
 
@@ -856,7 +985,7 @@ class ServerV4Tests(unittest.TestCase):
         # 指定与原稿相同的输出路径 → 默认拒绝（400），原稿仍不变
         with self.assertRaises(urllib.error.HTTPError) as context:
             _request(
-                self.base + "/review/nursing/export-comments",
+                self.base + "/review/export-comments",
                 method="POST",
                 payload={
                     "docx_path": str(docx_path),
@@ -870,7 +999,7 @@ class ServerV4Tests(unittest.TestCase):
         # 自定义输出路径
         custom_output = self.root / "自定义批注输出.docx"
         status, payload = _request(
-            self.base + "/review/nursing/export-comments",
+            self.base + "/review/export-comments",
             method="POST",
             payload={
                 "docx_path": str(docx_path),
@@ -881,6 +1010,9 @@ class ServerV4Tests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(Path(payload["output_path"]).resolve(), custom_output.resolve())
         self.assertTrue(custom_output.is_file())
+        self.assertEqual(hashlib.sha256(docx_path.read_bytes()).hexdigest(), original_hash)
+        custom_exported = Document(str(custom_output))
+        self.assertEqual(len(list(custom_exported.comments)), 1)
 
 
 if __name__ == "__main__":

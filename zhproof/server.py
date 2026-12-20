@@ -1,8 +1,9 @@
-"""本地校对服务：HTTP/SSE API + Provider / 提示词 / 知识库 / 护理审稿。"""
+"""本地校对服务：HTTP/SSE API + Provider / 提示词 / 知识库 / 科学性审校。"""
 
 from __future__ import annotations
 
 import argparse
+import inspect
 import json
 import logging
 import time
@@ -14,15 +15,15 @@ from urllib.parse import unquote, urlparse
 from . import __version__
 from .ai.config import (
     ConfigError,
+    delete_provider,
     get_embedding_config,
     get_provider,
-    get_review_config,
     load_config,
     save_config,
     update_embedding_config,
-    update_review_config,
     upsert_provider,
 )
+from .ai.presets import collect_env_status, list_provider_presets
 from .ai.pipeline import ProofreadPipeline, PipelineError
 from .ai.prompt_store import (
     delete_prompt_preset,
@@ -35,13 +36,26 @@ from .ai.types import Block
 from .dictionaries import DictionaryStore
 from .engine import ProofreadEngine
 from .rag.store import RAGStore
-from .review.nursing_agent import NursingReviewAgent, load_nursing_skill_docs
+from .review import (
+    GeneralScientificReviewAgent,
+    list_review_profiles,
+    normalize_doc_type,
+    normalize_review_mode,
+)
 
 LOGGER = logging.getLogger("zhproof.server")
 MAX_BODY_BYTES = 5 * 1024 * 1024
 MAX_BLOCKS = 800
 MAX_TOTAL_CHARS = 200_000
-CAPABILITIES = ["sse", "thinking", "rag", "accepted_docx", "nursing_review"]
+CAPABILITIES = [
+    "sse",
+    "thinking",
+    "rag",
+    "accepted_docx",
+    "provider_presets",
+    "list_models",
+    "general_review",
+]
 THINKING_OPTION_KEYS = ("thinking_mode", "reasoning_effort", "thinking_dialect")
 
 
@@ -74,7 +88,7 @@ class ZhProofHTTPServer(ThreadingHTTPServer):
 
 
 class ZhProofRequestHandler(BaseHTTPRequestHandler):
-    server_version = "zhproof/0.4.1"
+    server_version = f"zhproof/{__version__}"
 
     @property
     def zh_server(self) -> ZhProofHTTPServer:
@@ -186,13 +200,28 @@ class ZhProofRequestHandler(BaseHTTPRequestHandler):
             if not self._authorized():
                 return
             data, warnings = load_config(self.zh_server.config_path)
+            providers = data.get("providers", [])
             self._send_json(
                 200,
                 {
                     "ok": True,
                     "active_provider": data.get("active_provider"),
-                    "providers": data.get("providers", []),
+                    "providers": providers,
+                    "presets": list_provider_presets(),
+                    "env_status": collect_env_status(providers),
                     "warnings": warnings,
+                },
+            )
+            return
+        if path in {"/providers/presets", "/api/providers/presets"}:
+            if not self._authorized():
+                return
+            self._send_json(
+                200,
+                {
+                    "ok": True,
+                    "presets": list_provider_presets(),
+                    "env_status": collect_env_status(),
                 },
             )
             return
@@ -228,14 +257,17 @@ class ZhProofRequestHandler(BaseHTTPRequestHandler):
             except Exception as exc:
                 self._handle_post_exception(exc)
             return
-        if path == "/review/config":
+        if path == "/review/modes":
             if not self._authorized():
                 return
-            try:
-                data, _warnings = load_config(self.zh_server.config_path)
-                self._send_json(200, self._review_response(data))
-            except Exception as exc:
-                self._handle_post_exception(exc)
+            self._send_json(
+                200,
+                {
+                    "ok": True,
+                    "modes": list_review_profiles(),
+                    "default_mode": "general",
+                },
+            )
             return
         if path == "/kb":
             if not self._authorized():
@@ -267,10 +299,13 @@ class ZhProofRequestHandler(BaseHTTPRequestHandler):
                     "endpoints": [
                         "GET /health",
                         "GET /providers",
+                        "GET /providers/presets",
                         "GET /rules",
                         "POST /providers/save",
+                        "POST /providers/delete",
                         "POST /providers/active",
                         "POST /providers/test",
+                        "POST /providers/models",
                         "GET /prompts",
                         "POST /prompts/save",
                         "POST /prompts/delete",
@@ -278,8 +313,10 @@ class ZhProofRequestHandler(BaseHTTPRequestHandler):
                         "GET /embedding/config",
                         "POST /embedding/save",
                         "POST /embedding/test",
-                        "GET /review/config",
-                        "POST /review/config",
+                        "GET /review/modes",
+                        "POST /review/stream",
+                        "POST /review/general/stream",
+                        "POST /review/export-comments",
                         "GET /kb",
                         "POST /kb/create",
                         "POST /kb/delete",
@@ -289,8 +326,6 @@ class ZhProofRequestHandler(BaseHTTPRequestHandler):
                         "POST /docx/extract",
                         "POST /check",
                         "POST /check/stream",
-                        "POST /review/nursing/stream",
-                        "POST /review/nursing/export-comments",
                     ],
                 },
             )
@@ -329,10 +364,14 @@ class ZhProofRequestHandler(BaseHTTPRequestHandler):
                 self._handle_check_stream(payload)
             elif path == "/providers/save":
                 self._handle_provider_save(payload)
+            elif path == "/providers/delete":
+                self._handle_provider_delete(payload)
             elif path == "/providers/active":
                 self._handle_provider_active(payload)
             elif path == "/providers/test":
                 self._handle_provider_test(payload)
+            elif path == "/providers/models":
+                self._handle_provider_models(payload)
             elif path == "/prompts/save":
                 self._handle_prompt_save(payload)
             elif path == "/prompts/delete":
@@ -341,8 +380,6 @@ class ZhProofRequestHandler(BaseHTTPRequestHandler):
                 self._handle_embedding_save(payload)
             elif path == "/embedding/test":
                 self._handle_embedding_test(payload)
-            elif path == "/review/config":
-                self._handle_review_config(payload)
             elif path == "/kb/create":
                 self._handle_kb_create(payload)
             elif path == "/kb/delete":
@@ -355,10 +392,12 @@ class ZhProofRequestHandler(BaseHTTPRequestHandler):
                 self._handle_kb_reindex(payload)
             elif path == "/docx/extract":
                 self._handle_docx_extract(payload)
-            elif path == "/review/nursing/stream":
-                self._handle_nursing_stream(payload)
-            elif path == "/review/nursing/export-comments":
-                self._handle_nursing_export(payload)
+            elif path == "/review/general/stream":
+                self._handle_general_stream(payload)
+            elif path == "/review/stream":
+                self._handle_review_stream(payload)
+            elif path == "/review/export-comments":
+                self._handle_review_export(payload)
             else:
                 self._error(404, "未找到该接口")
         except Exception as exc:
@@ -655,14 +694,70 @@ class ZhProofRequestHandler(BaseHTTPRequestHandler):
         data, validation_warnings = load_config(self.zh_server.config_path)
         warnings.extend(validation_warnings)
         result_warnings = list(dict.fromkeys(warnings))
+        providers = data.get("providers", [])
         self._send_json(
             200,
             {
                 "ok": True,
                 "path": str(saved_path),
                 "active_provider": data.get("active_provider"),
-                "providers": data.get("providers"),
+                "providers": providers,
+                "presets": list_provider_presets(),
+                "env_status": collect_env_status(providers),
                 "warnings": result_warnings,
+            },
+        )
+
+    def _handle_provider_delete(self, payload: dict[str, Any]) -> None:
+        provider_id = str(payload.get("provider_id") or "").strip()
+        data, _ = load_config(self.zh_server.config_path)
+        data = delete_provider(data, provider_id)
+        save_config(data, self.zh_server.config_path)
+        data, warnings = load_config(self.zh_server.config_path)
+        providers = data.get("providers", [])
+        self._send_json(
+            200,
+            {
+                "ok": True,
+                "active_provider": data.get("active_provider"),
+                "providers": providers,
+                "presets": list_provider_presets(),
+                "env_status": collect_env_status(providers),
+                "warnings": warnings,
+            },
+        )
+
+    def _handle_provider_models(self, payload: dict[str, Any]) -> None:
+        started = time.monotonic()
+        provider_id = ""
+        try:
+            provider_cfg = self._provider_from_payload(payload)
+            provider_id = str(provider_cfg.get("id") or "")
+            provider = build_provider(provider_cfg)
+            result = provider.list_models()
+        except (ProviderError, ConfigError) as exc:
+            self._send_json(
+                200,
+                {
+                    "ok": False,
+                    "provider": provider_id,
+                    "error": str(exc),
+                    "error_code": getattr(exc, "code", "") or "config_error",
+                    "status_code": getattr(exc, "status_code", None),
+                    "latency_ms": int((time.monotonic() - started) * 1000),
+                },
+            )
+            return
+        models = result.get("models") or []
+        self._send_json(
+            200,
+            {
+                "ok": True,
+                "provider": provider.id,
+                "endpoint": result.get("endpoint", ""),
+                "models": models,
+                "count": len(models),
+                "latency_ms": int((time.monotonic() - started) * 1000),
             },
         )
 
@@ -763,30 +858,6 @@ class ZhProofRequestHandler(BaseHTTPRequestHandler):
         result = dict(result or {})
         result["ok"] = True
         self._send_json(200, result)
-
-    # ---------- review config ----------
-    def _review_response(self, data: dict[str, Any]) -> dict[str, Any]:
-        review = get_review_config(data)
-        skill = load_nursing_skill_docs(str(review.get("nursing_skill_dir") or ""))
-        return {
-            "ok": True,
-            "review": review,
-            "skill": {
-                "source": skill.get("source", ""),
-                "found": bool(skill.get("found")),
-                "path": skill.get("path", ""),
-            },
-        }
-
-    def _handle_review_config(self, payload: dict[str, Any]) -> None:
-        value = payload.get("nursing_skill_dir", "")
-        if not isinstance(value, str):
-            raise ConfigError("nursing_skill_dir 必须是字符串")
-        data, _ = load_config(self.zh_server.config_path)
-        data = update_review_config(data, {"nursing_skill_dir": value})
-        save_config(data, self.zh_server.config_path)
-        data, _warnings = load_config(self.zh_server.config_path)
-        self._send_json(200, self._review_response(data))
 
     # ---------- knowledge base ----------
     def _embedding_client_for_import(self, data: dict[str, Any]) -> tuple[Any, str]:
@@ -924,79 +995,8 @@ class ZhProofRequestHandler(BaseHTTPRequestHandler):
             },
         )
 
-    # ---------- nursing review ----------
-    def _resolved_skill_dir(self, payload: dict[str, Any], data: dict[str, Any]) -> str:
-        override = payload.get("skill_dir")
-        if isinstance(override, str) and override.strip():
-            return override
-        return str(get_review_config(data).get("nursing_skill_dir") or "")
-
-    def _handle_nursing_stream(self, payload: dict[str, Any]) -> None:
-        data, config_warnings = load_config(self.zh_server.config_path)
-        provider = build_provider(self._provider_from_payload(payload))
-        skill_dir = self._resolved_skill_dir(payload, data)
-
-        options = payload.get("options")
-        options = options if isinstance(options, dict) else {}
-        overrides = {
-            key: options[key]
-            for key in THINKING_OPTION_KEYS
-            if options.get(key) not in (None, "")
-        }
-        docx_path = payload.get("docx_path")
-        if docx_path is not None and not isinstance(docx_path, str):
-            raise PipelineError("docx_path 必须是字符串")
-        blocks = payload.get("blocks")
-        if blocks is not None and not isinstance(blocks, list):
-            raise PipelineError("blocks 必须是数组")
-        tables = payload.get("table_list")
-        if tables is None:
-            tables = payload.get("tables")
-        if tables is not None and not isinstance(tables, list):
-            raise PipelineError("tables 必须是数组")
-        if not docx_path and not blocks:
-            raise PipelineError("必须提供 docx_path 或非空的 blocks")
-
-        disconnected = {"flag": False}
-
-        def on_event(event: str, event_payload: dict[str, Any]) -> None:
-            if disconnected["flag"]:
-                return
-            name = "thinking" if event == "reasoning" else event
-            if not self._send_sse(name, event_payload):
-                disconnected["flag"] = True
-
-        self._sse_active = True
-        self._start_sse()
-        try:
-            agent = NursingReviewAgent(skill_dir=skill_dir)
-            result = agent.review(
-                provider,
-                docx_path=docx_path,
-                blocks=blocks,
-                tables=tables,
-                overrides=overrides or None,
-                on_event=on_event,
-            )
-        except (ConfigError, PipelineError, ProviderError, ValueError, FileNotFoundError) as exc:
-            self._send_sse("error", {"error": str(exc)})
-            self._send_sse("done", {"ok": False})
-            return
-        except Exception as exc:  # pragma: no cover - 兜底
-            LOGGER.exception("护理审稿流式处理异常")
-            self._send_sse("error", {"error": f"服务内部错误：{exc}"})
-            self._send_sse("done", {"ok": False})
-            return
-        result = dict(result or {})
-        result["ok"] = True
-        if config_warnings:
-            result["warnings"] = list(
-                dict.fromkeys([*config_warnings, *(result.get("warnings") or [])])
-            )
-        self._send_sse("result", result)
-        self._send_sse("done", {"ok": True})
-
-    def _handle_nursing_export(self, payload: dict[str, Any]) -> None:
+    # ---------- review export ----------
+    def _handle_review_export(self, payload: dict[str, Any]) -> None:
         docx_path = payload.get("docx_path")
         if not isinstance(docx_path, str) or not docx_path.strip():
             raise ConfigError("docx_path 不能为空")
@@ -1023,6 +1023,105 @@ class ZhProofRequestHandler(BaseHTTPRequestHandler):
         payload_out = dict(result or {})
         payload_out["ok"] = True
         self._send_json(200, payload_out)
+
+    # ---------- general review ----------
+    def _handle_review_stream(self, payload: dict[str, Any]) -> None:
+        raw_mode = payload.get("mode") if "mode" in payload else payload.get("review_mode")
+        try:
+            mode = normalize_review_mode(raw_mode, allow_empty=True)
+        except ValueError as exc:
+            raise PipelineError(
+                f"不支持的审校模式：{raw_mode}；当前仅支持 general（通用科学性审校）。"
+            ) from exc
+        if mode in ("", "general"):
+            self._handle_general_stream(payload)
+            return
+        raise PipelineError(
+            f"不支持的审校模式：{raw_mode}；当前仅支持 general（通用科学性审校）。"
+        )
+
+    @staticmethod
+    def _create_general_agent(doc_type: str) -> Any:
+        """创建通用审稿 Agent；兼容构造器是否接受 doc_type 的两种签名。"""
+        try:
+            parameters = inspect.signature(GeneralScientificReviewAgent).parameters.values()
+            accepts_doc_type = any(
+                param.name == "doc_type" or param.kind == inspect.Parameter.VAR_KEYWORD
+                for param in parameters
+            )
+        except (TypeError, ValueError):  # pragma: no cover - 非常规可调用对象兜底
+            accepts_doc_type = False
+        if accepts_doc_type:
+            return GeneralScientificReviewAgent(doc_type=doc_type)
+        return GeneralScientificReviewAgent()
+
+    def _handle_general_stream(self, payload: dict[str, Any]) -> None:
+        _data, config_warnings = load_config(self.zh_server.config_path)
+        provider = build_provider(self._provider_from_payload(payload))
+
+        docx_path = payload.get("docx_path")
+        if docx_path is not None and not isinstance(docx_path, str):
+            raise PipelineError("docx_path 必须是字符串")
+        blocks = payload.get("blocks")
+        if blocks is not None and not isinstance(blocks, list):
+            raise PipelineError("blocks 必须是数组")
+        tables = payload.get("table_list")
+        if tables is None:
+            tables = payload.get("tables")
+        if tables is not None and not isinstance(tables, list):
+            raise PipelineError("tables 必须是数组")
+        if isinstance(docx_path, str) and not docx_path.strip():
+            docx_path = None
+        if not docx_path and not blocks:
+            raise PipelineError("必须提供 docx_path 或非空的 blocks")
+
+        raw_options = payload.get("options")
+        if raw_options is not None and not isinstance(raw_options, dict):
+            raise PipelineError("options 必须是对象")
+        options = raw_options if isinstance(raw_options, dict) else {}
+        overrides = {
+            key: options[key]
+            for key in THINKING_OPTION_KEYS
+            if options.get(key) not in (None, "")
+        }
+        doc_type = normalize_doc_type(payload.get("doc_type") or options.get("doc_type") or "")
+
+        disconnected = {"flag": False}
+
+        def on_event(event: str, event_payload: dict[str, Any]) -> None:
+            if disconnected["flag"]:
+                return
+            name = "thinking" if event == "reasoning" else event
+            if not self._send_sse(name, event_payload):
+                disconnected["flag"] = True
+
+        self._sse_active = True
+        self._start_sse()
+        try:
+            agent = self._create_general_agent(doc_type)
+            result = agent.review(
+                provider,
+                docx_path=docx_path,
+                blocks=blocks,
+                tables=tables,
+                doc_type=doc_type,
+                overrides=overrides or None,
+                on_event=on_event,
+            )
+        except (ConfigError, PipelineError, ProviderError, ValueError, FileNotFoundError) as exc:
+            self._send_sse("error", {"error": str(exc)})
+            self._send_sse("done", {"ok": False})
+            return
+        except Exception as exc:  # pragma: no cover - 兜底
+            LOGGER.exception("通用审稿流式处理异常")
+            self._send_sse("error", {"error": f"服务内部错误：{exc}"})
+            self._send_sse("done", {"ok": False})
+            return
+        result = dict(result or {})
+        result["ok"] = True
+        result["warnings"] = self._merge_warnings(config_warnings, result.get("warnings"))
+        self._send_sse("result", result)
+        self._send_sse("done", {"ok": True})
 
 
 def create_server(

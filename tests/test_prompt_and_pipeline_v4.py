@@ -90,12 +90,12 @@ class EvaluatorProvider:
 
 def _write_rag_fixture(tmp_path: Path) -> tuple[RAGStore, dict]:
     store = RAGStore(tmp_path / "rag.sqlite3")
-    kb = store.create_kb("护理期刊规范")
+    kb = store.create_kb("写作规范库")
     store.ingest_text(
         kb["id"],
-        source_name="护理规范.docx",
+        source_name="写作规范.docx",
         text=(
-            "# 术语规范\n统计分析中应保留 χ²、±SD、P<0.05 等记号，并统一使用“压力性损伤”。\n"
+            "# 术语规范\n统计分析中应保留 χ²、±SD、P<0.05 等记号，并统一使用“一致性”。\n"
             "# 用词示例\n术语规范：本测试句子应使用示例一词。\n"
         ),
     )
@@ -126,7 +126,7 @@ def test_default_path_and_builtin_presets(tmp_path):
     assert set(presets) == {"journal_full_context", "general_options", "typos_conservative"}
 
     journal = presets["journal_full_context"]
-    assert journal["name"] == "默认 · 期刊论文全文语境校对"
+    assert journal["name"] == "默认 · 学术论文全文语境校对"
     assert journal["mode"] == "custom" and journal["builtin"] is True
     assert all(journal["check_options"].values())
     for needle in (
@@ -137,7 +137,7 @@ def test_default_path_and_builtin_presets(tmp_path):
         "P<0.05",
         "△",
         "#",
-        "1.2 纳排标准",
+        "1.2 研究对象与筛选标准",
         "<zhproof_notes>",
         "不得编造",
     ):
@@ -231,7 +231,7 @@ def test_build_messages_dual_mode_contract_rag_context_and_notes():
         }
     ]
     rag_chunks = [
-        {"source_name": "护理规范.docx", "heading": "术语规范", "content": "摘录内容ABC：统一使用压力性损伤。"}
+        {"source_name": "写作规范.docx", "heading": "术语规范", "content": "摘录内容ABC：统一使用“一致性”。"}
     ]
     prefix = [Block(index=7, text="上一段语境XYZ")]
 
@@ -253,7 +253,7 @@ def test_build_messages_dual_mode_contract_rag_context_and_notes():
     assert "【表格结构】" in user and "【单元格标签】" in user
     assert "p1 = 表格 1 第2行第3列" in user
     assert "【本地知识库参考规范】" in user
-    for needle in ("护理规范.docx", "术语规范", "摘录内容ABC"):
+    for needle in ("写作规范.docx", "术语规范", "摘录内容ABC"):
         assert needle in user
     assert "【前文语境（只读参考，勿输出标签）】" in user
     assert "〔段 7〕上一段语境XYZ" in user
@@ -468,7 +468,7 @@ def test_real_rag_store_lexical_and_fake_embedding_integration(tmp_path):
         options={"kb_ids": [kb["id"]], "rag_top_k": 3},
         rag_store=store,
     )
-    assert lexical["rag_refs"] and "护理规范.docx/术语规范" in lexical["rag_refs"]
+    assert lexical["rag_refs"] and "写作规范.docx/术语规范" in lexical["rag_refs"]
     assert "【本地知识库参考规范】" in lexical_provider.messages[0][1]["content"]
     assert any(item["source"] == "ai" for item in lexical["items"])
 

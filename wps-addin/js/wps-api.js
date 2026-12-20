@@ -74,7 +74,110 @@
         return ranges;
     }
 
-    function collectObjects(range, baseStart, textLength, doc) {
+    function withScreenUpdatingPaused(app, fn) {
+        var changed = false;
+        var previous = true;
+        if (app) {
+            try {
+                if (app.ScreenUpdating !== undefined) {
+                    previous = app.ScreenUpdating;
+                    if (previous !== false) {
+                        app.ScreenUpdating = false;
+                        changed = true;
+                    }
+                }
+            } catch (error) {
+                changed = false;
+            }
+        }
+        try {
+            return fn();
+        } finally {
+            if (changed && app) {
+                try {
+                    app.ScreenUpdating = previous;
+                } catch (error) {
+                    // 宿主不支持恢复 ScreenUpdating 时忽略。
+                }
+                try {
+                    if (typeof app.ScreenRefresh === "function") {
+                        app.ScreenRefresh();
+                    }
+                } catch (error) {
+                    // 忽略刷新异常。
+                }
+            }
+        }
+    }
+
+    function ensureTrackRevisions(doc) {
+        try {
+            if (!doc.TrackRevisions) {
+                doc.TrackRevisions = true;
+            }
+        } catch (error) {
+            throw new Error("无法开启修订模式，请确认文档未被保护。");
+        }
+    }
+
+    function collectDocumentObjects(doc) {
+        var cache = {
+            spans: [],
+            hasInlineShapes: null,
+            hasShapes: null,
+            hasHyperlinks: null,
+            hasFields: null,
+            hasRevisions: true
+        };
+        if (!doc) {
+            return cache;
+        }
+        function scanDocCollection(propName, flagName, label, includeSpans) {
+            try {
+                var collection = doc[propName];
+                if (!collection) {
+                    return;
+                }
+                var count = toNumber(collection.Count);
+                cache[flagName] = count > 0;
+                if (!includeSpans || count <= 0) {
+                    return;
+                }
+                for (var i = 1; i <= count; i += 1) {
+                    try {
+                        var item = collection.Item(i);
+                        var objectRange = item && item.Range;
+                        if (!objectRange) {
+                            continue;
+                        }
+                        var start = toNumber(objectRange.Start);
+                        var end = toNumber(objectRange.End);
+                        if (end > start) {
+                            cache.spans.push({ start: start, end: end, label: label });
+                        }
+                    } catch (error) {
+                        // 单个对象读取失败不影响其余对象。
+                    }
+                }
+            } catch (error) {
+                cache[flagName] = null;
+            }
+        }
+        scanDocCollection("InlineShapes", "hasInlineShapes", "图片", true);
+        scanDocCollection("Shapes", "hasShapes", "图形", true);
+        scanDocCollection("Hyperlinks", "hasHyperlinks", "链接", true);
+        scanDocCollection("Fields", "hasFields", "域", false);
+        try {
+            if (doc.Revisions) {
+                cache.hasRevisions = toNumber(doc.Revisions.Count) > 0;
+            }
+        } catch (error) {
+            cache.hasRevisions = true;
+        }
+        return cache;
+    }
+
+    function collectObjects(range, baseStart, textLength, doc, docObjCache) {
         var spans = [];
         function addSpan(objectRange, label) {
             if (!objectRange) {
@@ -105,20 +208,6 @@
                 // 该 Range 不支持此类对象集合时忽略。
             }
         }
-        function addDocumentCollection(collection, label) {
-            try {
-                if (!collection) {
-                    return;
-                }
-                var count = toNumber(collection.Count);
-                for (var i = 1; i <= count; i += 1) {
-                    var item = collection.Item(i);
-                    addSpan(item && item.Range, label);
-                }
-            } catch (error) {
-                // 文档级集合不可用时忽略。
-            }
-        }
         function addRangeProperty(name, label) {
             try {
                 addCollection(range[name], label);
@@ -131,18 +220,48 @@
                 return;
             }
             try {
-                addDocumentCollection(doc[name], label);
+                addCollection(doc[name], label);
             } catch (error) {
                 // 某些 WPS 版本 Document 上没有该集合。
             }
         }
-        addRangeProperty("InlineShapes", "图片");
-        addRangeProperty("ShapeRange", "图形");
-        addRangeProperty("Hyperlinks", "链接");
-        addRangeProperty("Fields", "域");
-        addDocumentProperty("InlineShapes", "图片");
-        addDocumentProperty("Shapes", "图形");
-        addDocumentProperty("Hyperlinks", "链接");
+        if (docObjCache) {
+            if (docObjCache.hasInlineShapes !== false) {
+                addRangeProperty("InlineShapes", "图片");
+            }
+            if (docObjCache.hasShapes !== false) {
+                addRangeProperty("ShapeRange", "图形");
+            }
+            if (docObjCache.hasHyperlinks !== false) {
+                addRangeProperty("Hyperlinks", "链接");
+            }
+            if (docObjCache.hasFields !== false) {
+                addRangeProperty("Fields", "域");
+            }
+            if (docObjCache.spans && docObjCache.spans.length) {
+                for (var ds = 0; ds < docObjCache.spans.length; ds += 1) {
+                    var docSpan = docObjCache.spans[ds];
+                    var relStart = docSpan.start - baseStart;
+                    var relEnd = docSpan.end - baseStart;
+                    if (relEnd <= relStart || relStart < 0 || relStart > textLength) {
+                        continue;
+                    }
+                    spans.push({
+                        start: relStart,
+                        end: Math.min(relEnd, textLength),
+                        label: docSpan.label
+                    });
+                }
+            }
+        } else {
+            addRangeProperty("InlineShapes", "图片");
+            addRangeProperty("ShapeRange", "图形");
+            addRangeProperty("Hyperlinks", "链接");
+            addRangeProperty("Fields", "域");
+            addDocumentProperty("InlineShapes", "图片");
+            addDocumentProperty("Shapes", "图形");
+            addDocumentProperty("Hyperlinks", "链接");
+        }
         spans.sort(function (left, right) {
             return (left.start - right.start) || (right.end - left.end);
         });
@@ -197,11 +316,11 @@
                     }
                     var relStart = toNumber(revRange.Start) - baseStart;
                     var relEnd = toNumber(revRange.End) - baseStart;
-                    var revText = stripTrailingMarks(revRange.Text);
-                    if (!revText) {
+                    if (relStart < 0 || relEnd > rawText.length || relEnd <= relStart) {
                         continue;
                     }
-                    if (relStart < 0 || relEnd > rawText.length || relEnd <= relStart) {
+                    var revText = stripTrailingMarks(revRange.Text);
+                    if (!revText) {
                         continue;
                     }
                     if (rawText.slice(relStart, relEnd) !== revText) {
@@ -219,13 +338,15 @@
         return info;
     }
 
-    function extractTextAndObjects(range, doc) {
+    function extractTextAndObjects(range, doc, docObjCache) {
         var baseStart = toNumber(range.Start);
         var rawText = stripTrailingMarks(range.Text);
-        var revisionInfo = collectDeletedRevisions(range, baseStart, rawText);
+        var revisionInfo = (!docObjCache || docObjCache.hasRevisions !== false)
+            ? collectDeletedRevisions(range, baseStart, rawText)
+            : { has_revisions: false, spans: [] };
         var deleteSpans = revisionInfo.spans;
         var hasRevisions = revisionInfo.has_revisions;
-        var spans = collectObjects(range, baseStart, rawText.length, doc);
+        var spans = collectObjects(range, baseStart, rawText.length, doc, docObjCache);
 
         // 没有真的需要剔除的删除修订：保持原有逻辑，rawText 原样作为逻辑文本。
         if (!deleteSpans.length) {
@@ -370,6 +491,7 @@
             // 没有 Content 时退化为全文。
         }
         var protectedRanges = collectHeaderFooterRanges(doc);
+        var docObjCache = collectDocumentObjects(doc);
 
         function inBody(start, end) {
             if (end <= start) {
@@ -505,7 +627,7 @@
                     actualCol = Math.min(Math.max(actualCol, 1), Math.max(columnCount, actualCol));
                     maxRow = Math.max(maxRow, actualRow);
                     maxColumn = Math.max(maxColumn, actualCol);
-                    var cellInfo = extractTextAndObjects(cellRange, doc);
+                    var cellInfo = extractTextAndObjects(cellRange, doc, docObjCache);
                     if (!data[actualRow - 1]) {
                         data[actualRow - 1] = [];
                     }
@@ -592,7 +714,7 @@
             if (insideTable) {
                 continue;
             }
-            var info = extractTextAndObjects(range, doc);
+            var info = extractTextAndObjects(range, doc, docObjCache);
             if (!info.text.trim()) {
                 continue;
             }
@@ -690,7 +812,10 @@
         return { range: range, start: toNumber(range.Start), via: via };
     }
 
-    function resolveParagraph(block, doc) {
+    function resolveParagraph(block, doc, cache) {
+        if (cache && block.index !== undefined && cache[block.index]) {
+            return cache[block.index];
+        }
         var paragraphs = null;
         try {
             paragraphs = doc.Paragraphs;
@@ -705,25 +830,40 @@
             var direct = safeItem(paragraphs, number);
             var directRange = direct && direct.Range;
             if (directRange && textEqualsBlock(block, rangeText(directRange))) {
-                return makeResolved(directRange, "index");
+                var directResolved = makeResolved(directRange, "index");
+                if (cache && block.index !== undefined) {
+                    cache[block.index] = directResolved;
+                }
+                return directResolved;
             }
         }
+        // 单遍扫描同时查找 exact 与首个 fingerprint 兜底，避免最坏情况下双倍 COM 遍历。
         var count = toNumber(paragraphs.Count);
+        var firstFingerprint = null;
         for (var i = 1; i <= count; i += 1) {
-            var exact = safeItem(paragraphs, i);
-            var exactRange = exact && exact.Range;
-            if (exactRange && textEqualsBlock(block, rangeText(exactRange))) {
-                return makeResolved(exactRange, "exact");
+            var candidate = safeItem(paragraphs, i);
+            var candidateRange = candidate && candidate.Range;
+            if (!candidateRange) {
+                continue;
+            }
+            var current = rangeText(candidateRange);
+            if (textEqualsBlock(block, current)) {
+                var exactResolved = makeResolved(candidateRange, "exact");
+                if (cache && block.index !== undefined) {
+                    cache[block.index] = exactResolved;
+                }
+                return exactResolved;
+            }
+            if (!firstFingerprint && matchesBlockFingerprint(block, current)) {
+                firstFingerprint = candidateRange;
             }
         }
-        // 指纹兜底：只在段落长度 >= FINGERPRINT_MIN_LENGTH 时生效，
-        // 短段落宁可放弃定位，也不能写到相似的另一段上。
-        for (var j = 1; j <= count; j += 1) {
-            var fuzzy = safeItem(paragraphs, j);
-            var fuzzyRange = fuzzy && fuzzy.Range;
-            if (fuzzyRange && matchesBlockFingerprint(block, rangeText(fuzzyRange))) {
-                return makeResolved(fuzzyRange, "fingerprint");
+        if (firstFingerprint) {
+            var fpResolved = makeResolved(firstFingerprint, "fingerprint");
+            if (cache && block.index !== undefined) {
+                cache[block.index] = fpResolved;
             }
+            return fpResolved;
         }
         return null;
     }
@@ -776,14 +916,20 @@
         return null;
     }
 
-    function resolveBlockRange(block, doc) {
+    function resolveBlockRange(block, doc, cache) {
         if (!block) {
             return null;
         }
-        if (block.kind === "table_cell") {
-            return resolveTableCell(block, doc);
+        if (cache && block.index !== undefined && cache[block.index]) {
+            return cache[block.index];
         }
-        return resolveParagraph(block, doc);
+        var res = block.kind === "table_cell"
+            ? resolveTableCell(block, doc)
+            : resolveParagraph(block, doc, cache);
+        if (res && cache && block.index !== undefined) {
+            cache[block.index] = res;
+        }
+        return res;
     }
 
     // ------------------------------------------------------------------
@@ -898,6 +1044,349 @@
             };
         }
 
+        function evaluateInMemory(text, relP, relQ) {
+            var leftProbe = Math.min(relP, leftLen + 24);
+            var leftText = leftProbe > 0 ? text.slice(relP - leftProbe, relP) : "";
+            var rightProbe = Math.min(text.length - relQ, rightLen + 24);
+            var rightText = rightProbe > 0 ? text.slice(relQ, relQ + rightProbe) : "";
+            var lMatch = suffixMatchLen(leftText, leftCtx);
+            var rMatch = prefixMatchLen(rightText, rightCtx);
+            return {
+                lMatch: lMatch,
+                rMatch: rMatch,
+                score: lMatch + rMatch,
+                accepted: contextAccepted(lMatch, rMatch, leftLen, rightLen)
+            };
+        }
+
+        function mapCleanToStoryPos(cleanPos) {
+            var lo = storyStart;
+            var hi = storyEnd;
+            while (lo < hi) {
+                var mid = Math.ceil((lo + hi) / 2);
+                var midText = readText(storyStart, mid);
+                var midLen = midText === null ? 0 : stripStoryControl(midText).length;
+                if (midLen <= cleanPos) {
+                    lo = mid;
+                } else {
+                    hi = mid - 1;
+                }
+            }
+            return lo;
+        }
+
+        // 优先一次性读取整个段落故事区文本，把扫描全部留在 JS 内存中，
+        // 避免长段落里数百次 doc.Range().Text 跨进程 RPC 造成的严重卡顿。
+        var fullStoryText = resolved._storyText !== undefined
+            ? resolved._storyText
+            : readText(storyStart, storyEnd);
+        if (resolved._storyText === undefined && fullStoryText !== null) {
+            resolved._storyText = fullStoryText;
+        }
+
+        // Mode A：精确 1:1 故事区文本（长度与 storyEnd - storyStart 一致）
+        if (fullStoryText !== null && fullStoryText.length === storyLength) {
+            var relP0 = p0 - storyStart;
+            if (item.type === "insert" || expected.length === 0) {
+                if (canBypassContext) {
+                    var directPointA = Math.max(storyStart, Math.min(storyEnd, p0));
+                    return {
+                        range: doc.Range(directPointA, directPointA),
+                        start: directPointA,
+                        end: directPointA,
+                        via: "direct"
+                    };
+                }
+                var ptBaseA = Math.max(0, Math.min(fullStoryText.length, relP0));
+                var ptMaxA = Math.max(ptBaseA, fullStoryText.length - ptBaseA);
+                var ptBestA = null;
+                for (var insDeltaA = 0; insDeltaA <= ptMaxA; insDeltaA += 1) {
+                    var insOffA = insDeltaA === 0 ? [0] : [insDeltaA, -insDeltaA];
+                    for (var ioA = 0; ioA < insOffA.length; ioA += 1) {
+                        var ipA = ptBaseA + insOffA[ioA];
+                        if (ipA < 0 || ipA > fullStoryText.length) {
+                            continue;
+                        }
+                        var evInsA = evaluateInMemory(fullStoryText, ipA, ipA);
+                        if (!evInsA.accepted) {
+                            continue;
+                        }
+                        if (evInsA.score === leftLen + rightLen && evInsA.score > 0) {
+                            var absExactA = storyStart + ipA;
+                            return { range: doc.Range(absExactA, absExactA), start: absExactA, end: absExactA, via: "anchored" };
+                        }
+                        if (
+                            !ptBestA ||
+                            evInsA.score > ptBestA.score ||
+                            (evInsA.score === ptBestA.score && Math.abs(ipA - relP0) < Math.abs(ptBestA.rp - relP0))
+                        ) {
+                            ptBestA = { rp: ipA, score: evInsA.score };
+                        }
+                    }
+                }
+                if (ptBestA) {
+                    var absBestPtA = storyStart + ptBestA.rp;
+                    return { range: doc.Range(absBestPtA, absBestPtA), start: absBestPtA, end: absBestPtA, via: "anchored" };
+                }
+                return null;
+            }
+
+            if (relP0 >= 0 && relP0 + expectedLen <= fullStoryText.length) {
+                if (core.normalizeComparable(fullStoryText.slice(relP0, relP0 + expectedLen)) === expected) {
+                    if (canBypassContext || evaluateInMemory(fullStoryText, relP0, relP0 + expectedLen).accepted) {
+                        return {
+                            range: doc.Range(p0, p0 + expectedLen),
+                            start: p0,
+                            end: p0 + expectedLen,
+                            via: "direct"
+                        };
+                    }
+                }
+            }
+
+            var scanHiA = fullStoryText.length - expectedLen;
+            var bestA = null;
+            if (scanHiA >= 0) {
+                var clampedA = Math.max(0, Math.min(scanHiA, relP0));
+                var maxDeltaA = Math.max(clampedA, scanHiA - clampedA);
+                for (var deltaA = 0; deltaA <= maxDeltaA; deltaA += 1) {
+                    var offsA = deltaA === 0 ? [0] : [deltaA, -deltaA];
+                    for (var oiA = 0; oiA < offsA.length; oiA += 1) {
+                        var rpA = clampedA + offsA[oiA];
+                        if (rpA < 0 || rpA > scanHiA) {
+                            continue;
+                        }
+                        var rqA = rpA + expectedLen;
+                        if (core.normalizeComparable(fullStoryText.slice(rpA, rqA)) !== expected) {
+                            continue;
+                        }
+                        var evA = evaluateInMemory(fullStoryText, rpA, rqA);
+                        if (!evA.accepted) {
+                            continue;
+                        }
+                        if (evA.score === leftLen + rightLen && evA.score > 0) {
+                            var winStartA = storyStart + rpA;
+                            var winEndA = storyStart + rqA;
+                            return { range: doc.Range(winStartA, winEndA), start: winStartA, end: winEndA, via: "anchored" };
+                        }
+                        if (
+                            !bestA ||
+                            evA.score > bestA.score ||
+                            (evA.score === bestA.score && Math.abs(rpA - relP0) < Math.abs(bestA.rp - relP0))
+                        ) {
+                            bestA = { rp: rpA, rq: rqA, score: evA.score };
+                        }
+                    }
+                }
+            }
+            if (bestA) {
+                var bStartA = storyStart + bestA.rp;
+                var bEndA = storyStart + bestA.rq;
+                return { range: doc.Range(bStartA, bEndA), start: bStartA, end: bEndA, via: "anchored" };
+            }
+
+            if (storyLength > blockLength) {
+                var expHiA = fullStoryText.length - expectedLen - 1;
+                if (expHiA >= 0) {
+                    var expBaseA = Math.max(0, Math.min(expHiA, relP0));
+                    var expMaxA = Math.max(expBaseA, expHiA - expBaseA);
+                    var expBestA = null;
+                    for (var edA = 0; edA <= expMaxA; edA += 1) {
+                        var eoffsA = edA === 0 ? [0] : [edA, -edA];
+                        for (var eiA = 0; eiA < eoffsA.length; eiA += 1) {
+                            var epA = expBaseA + eoffsA[eiA];
+                            if (epA < 0 || epA > expHiA) {
+                                continue;
+                            }
+                            for (var extraA = 1; extraA <= 6; extraA += 1) {
+                                var eqA = epA + expectedLen + extraA;
+                                if (eqA > fullStoryText.length) {
+                                    break;
+                                }
+                                if (core.normalizeComparable(stripStoryControl(fullStoryText.slice(epA, eqA))) !== expected) {
+                                    continue;
+                                }
+                                var eevA = evaluateInMemory(fullStoryText, epA, eqA);
+                                if (!eevA.accepted) {
+                                    continue;
+                                }
+                                if (eevA.score === leftLen + rightLen && eevA.score > 0) {
+                                    var absEpA = storyStart + epA;
+                                    var absEqA = storyStart + eqA;
+                                    return { range: doc.Range(absEpA, absEqA), start: absEpA, end: absEqA, via: "expanded" };
+                                }
+                                if (
+                                    !expBestA ||
+                                    eevA.score > expBestA.score ||
+                                    (eevA.score === expBestA.score && Math.abs(epA - relP0) < Math.abs(expBestA.rp - relP0))
+                                ) {
+                                    expBestA = { rp: epA, rq: eqA, score: eevA.score };
+                                }
+                            }
+                        }
+                    }
+                    if (expBestA) {
+                        var bEpA = storyStart + expBestA.rp;
+                        var bEqA = storyStart + expBestA.rq;
+                        return { range: doc.Range(bEpA, bEqA), start: bEpA, end: bEqA, via: "expanded" };
+                    }
+                }
+            }
+            return null;
+        }
+
+        // Mode B：压缩故事区模式（真实 WPS 的 Range.Text 省略了 <w:del> 或 \u0005）
+        // 在内存 cleanStory 中完成全部匹配与上下文打分，再用单调二分把命中的逻辑位置映射回故事区坐标。
+        if (fullStoryText !== null && fullStoryText.length < storyLength) {
+            var cleanStory = stripStoryControl(fullStoryText);
+            if (item.type === "insert" || expected.length === 0) {
+                if (canBypassContext) {
+                    var directPointB = Math.max(storyStart, Math.min(storyEnd, p0));
+                    return {
+                        range: doc.Range(directPointB, directPointB),
+                        start: directPointB,
+                        end: directPointB,
+                        via: "direct"
+                    };
+                }
+                var ptBaseB = Math.max(0, Math.min(cleanStory.length, cpStart));
+                var ptMaxB = Math.max(ptBaseB, cleanStory.length - ptBaseB);
+                var ptBestB = null;
+                for (var insDeltaB = 0; insDeltaB <= ptMaxB; insDeltaB += 1) {
+                    var insOffB = insDeltaB === 0 ? [0] : [insDeltaB, -insDeltaB];
+                    for (var ioB = 0; ioB < insOffB.length; ioB += 1) {
+                        var ipB = ptBaseB + insOffB[ioB];
+                        if (ipB < 0 || ipB > cleanStory.length) {
+                            continue;
+                        }
+                        var evInsB = evaluateInMemory(cleanStory, ipB, ipB);
+                        if (!evInsB.accepted) {
+                            continue;
+                        }
+                        if (evInsB.score === leftLen + rightLen && evInsB.score > 0) {
+                            ptBestB = { cp: ipB, score: evInsB.score };
+                            break;
+                        }
+                        if (
+                            !ptBestB ||
+                            evInsB.score > ptBestB.score ||
+                            (evInsB.score === ptBestB.score && Math.abs(ipB - cpStart) < Math.abs(ptBestB.cp - cpStart))
+                        ) {
+                            ptBestB = { cp: ipB, score: evInsB.score };
+                        }
+                    }
+                    if (ptBestB && ptBestB.score === leftLen + rightLen && ptBestB.score > 0) {
+                        break;
+                    }
+                }
+                if (!ptBestB) {
+                    return null;
+                }
+                var mappedIns = mapCleanToStoryPos(ptBestB.cp);
+                return {
+                    range: doc.Range(mappedIns, mappedIns),
+                    start: mappedIns,
+                    end: mappedIns,
+                    via: "anchored"
+                };
+            }
+
+            if (p0 >= storyStart && p0 + expectedLen <= storyEnd) {
+                var fastTextB = readText(p0, p0 + expectedLen);
+                if (fastTextB !== null && core.normalizeComparable(fastTextB) === expected) {
+                    if (canBypassContext || evaluate(p0, p0 + expectedLen).accepted) {
+                        return {
+                            range: doc.Range(p0, p0 + expectedLen),
+                            start: p0,
+                            end: p0 + expectedLen,
+                            via: "direct"
+                        };
+                    }
+                }
+            }
+
+            var bestCleanB = null;
+            var scanHiB = cleanStory.length - expectedLen;
+            if (scanHiB >= 0) {
+                var clampedB = Math.max(0, Math.min(scanHiB, cpStart));
+                var maxDeltaB = Math.max(clampedB, scanHiB - clampedB);
+                for (var deltaB = 0; deltaB <= maxDeltaB; deltaB += 1) {
+                    var offsB = deltaB === 0 ? [0] : [deltaB, -deltaB];
+                    for (var oiB = 0; oiB < offsB.length; oiB += 1) {
+                        var ciB = clampedB + offsB[oiB];
+                        if (ciB < 0 || ciB > scanHiB) {
+                            continue;
+                        }
+                        var cjB = ciB + expectedLen;
+                        if (core.normalizeComparable(cleanStory.slice(ciB, cjB)) !== expected) {
+                            continue;
+                        }
+                        var evB = evaluateInMemory(cleanStory, ciB, cjB);
+                        if (!evB.accepted) {
+                            continue;
+                        }
+                        if (evB.score === leftLen + rightLen && evB.score > 0) {
+                            bestCleanB = { ci: ciB, cj: cjB, score: evB.score };
+                            break;
+                        }
+                        if (
+                            !bestCleanB ||
+                            evB.score > bestCleanB.score ||
+                            (evB.score === bestCleanB.score && Math.abs(ciB - cpStart) < Math.abs(bestCleanB.ci - cpStart))
+                        ) {
+                            bestCleanB = { ci: ciB, cj: cjB, score: evB.score };
+                        }
+                    }
+                    if (bestCleanB && bestCleanB.score === leftLen + rightLen && bestCleanB.score > 0) {
+                        break;
+                    }
+                }
+            }
+            if (!bestCleanB) {
+                return null;
+            }
+            var mappedStart = mapCleanToStoryPos(bestCleanB.ci);
+            var mappedEnd = mappedStart + expectedLen;
+            if (mappedEnd <= storyEnd) {
+                var verifyText = readText(mappedStart, mappedEnd);
+                if (verifyText !== null && core.normalizeComparable(verifyText) === expected) {
+                    return {
+                        range: doc.Range(mappedStart, mappedEnd),
+                        start: mappedStart,
+                        end: mappedEnd,
+                        via: "anchored"
+                    };
+                }
+            }
+            // 目标内部夹有隐藏控制字符：只在 [mappedStart + expectedLen, +12] 内二分找到包含 cleanEnd 的最小右边界。
+            var expQLo = Math.min(storyEnd, mappedStart + expectedLen);
+            var expQHi = Math.min(storyEnd, mappedStart + expectedLen + 12);
+            while (expQLo < expQHi) {
+                var qMid = Math.floor((expQLo + expQHi) / 2);
+                var qText = readText(storyStart, qMid);
+                var qLen = qText === null ? 0 : stripStoryControl(qText).length;
+                if (qLen >= bestCleanB.cj) {
+                    expQHi = qMid;
+                } else {
+                    expQLo = qMid + 1;
+                }
+            }
+            var expVerify = readText(mappedStart, expQLo);
+            if (
+                expVerify !== null &&
+                core.normalizeComparable(stripStoryControl(expVerify)) === expected
+            ) {
+                return {
+                    range: doc.Range(mappedStart, expQLo),
+                    start: mappedStart,
+                    end: expQLo,
+                    via: "expanded"
+                };
+            }
+            return null;
+        }
+
+        // Mode C：部分 mock 无法一次读取完整段落文本时的有界回退扫描。
         // 插入项（或原文为空的项）：只找一个插入点，不消费任何正文。
         if (item.type === "insert" || expected.length === 0) {
             if (canBypassContext) {
@@ -910,7 +1399,10 @@
                 };
             }
             var pointBase = Math.max(storyStart, Math.min(storyEnd, p0));
-            var pointMax = Math.max(pointBase - storyStart, storyEnd - pointBase);
+            var pointMax = Math.min(
+                Math.max(pointBase - storyStart, storyEnd - pointBase),
+                Math.max(48, Math.abs(storyLength - blockLength) + 24)
+            );
             var pointBest = null;
             for (var insDelta = 0; insDelta <= pointMax; insDelta += 1) {
                 var insOffsets = insDelta === 0 ? [0] : [insDelta, -insDelta];
@@ -971,13 +1463,16 @@
             }
         }
 
-        // 向外扫描所有等长候选，上下文得分最高者胜（同分取离 p0 最近的）。
+        // 向外有界扫描等长候选，上下文得分最高者胜（同分取离 p0 最近的）。
         var scanLo = storyStart;
         var scanHi = storyEnd - expectedLen;
         var best = null;
         if (scanHi >= scanLo) {
             var clampedP0 = Math.max(scanLo, Math.min(scanHi, p0));
-            var maxDelta = Math.max(clampedP0 - scanLo, scanHi - clampedP0);
+            var maxDelta = Math.min(
+                Math.max(clampedP0 - scanLo, scanHi - clampedP0),
+                Math.max(48, Math.abs(storyLength - blockLength) + 24)
+            );
             for (var delta = 0; delta <= maxDelta; delta += 1) {
                 var offsets = delta === 0 ? [0] : [delta, -delta];
                 for (var oi = 0; oi < offsets.length; oi += 1) {
@@ -1018,7 +1513,10 @@
             var expHi = storyEnd - expectedLen - 1;
             if (expHi >= expLo) {
                 var expBase = Math.max(expLo, Math.min(expHi, p0));
-                var expMax = Math.max(expBase - expLo, expHi - expBase);
+                var expMax = Math.min(
+                    Math.max(expBase - expLo, expHi - expBase),
+                    Math.max(48, Math.abs(storyLength - blockLength) + 24)
+                );
                 var expBest = null;
                 for (var ed = 0; ed <= expMax; ed += 1) {
                     var eoffs = ed === 0 ? [0] : [ed, -ed];
@@ -1076,40 +1574,48 @@
     }
 
     function highlightPreview(blocks, items) {
+        var app = null;
+        try { app = getApplication(); } catch (e) { app = null; }
         var doc = getActiveDocument();
         var map = blockMap(blocks);
         var ranges = [];
-        (items || []).forEach(function (item) {
-            if (!item.fixable || item.has_objects) {
-                return;
-            }
-            var block = map[item.paragraph_index];
-            if (!block || block.has_objects) {
-                return;
-            }
-            var absolute = core.absoluteRange(block, item);
-            var end = absolute.end;
-            if (end <= absolute.start) {
-                end = absolute.start + 1;
-            }
-            try {
-                var range = doc.Range(absolute.start, end);
-                range.HighlightColorIndex = 7;
-                ranges.push(range);
-            } catch (error) {
-                // 单个高亮失败不影响其他项。
-            }
+        return withScreenUpdatingPaused(app, function () {
+            (items || []).forEach(function (item) {
+                if (!item.fixable || item.has_objects) {
+                    return;
+                }
+                var block = map[item.paragraph_index];
+                if (!block || block.has_objects) {
+                    return;
+                }
+                var absolute = core.absoluteRange(block, item);
+                var end = absolute.end;
+                if (end <= absolute.start) {
+                    end = absolute.start + 1;
+                }
+                try {
+                    var range = doc.Range(absolute.start, end);
+                    range.HighlightColorIndex = 7;
+                    ranges.push(range);
+                } catch (error) {
+                    // 单个高亮失败不影响其他项。
+                }
+            });
+            return ranges;
         });
-        return ranges;
     }
 
     function clearHighlights(ranges) {
-        (ranges || []).forEach(function (range) {
-            try {
-                range.HighlightColorIndex = 0;
-            } catch (error) {
-                // Range 可能已随编辑失效，忽略。
-            }
+        var app = null;
+        try { app = getApplication(); } catch (e) { app = null; }
+        withScreenUpdatingPaused(app, function () {
+            (ranges || []).forEach(function (range) {
+                try {
+                    range.HighlightColorIndex = 0;
+                } catch (error) {
+                    // Range 可能已随编辑失效，忽略。
+                }
+            });
         });
     }
 
@@ -1168,6 +1674,8 @@
 
     function applyItems(blocks, items, mode) {
         mode = mode || "revision";
+        var app = null;
+        try { app = getApplication(); } catch (e) { app = null; }
         var doc = getActiveDocument();
         var allowedBlocks = (blocks || []).filter(function (block) {
             return !block.has_objects;
@@ -1177,11 +1685,7 @@
             return Boolean(allowedMap[item.paragraph_index]) && !item.has_objects;
         });
         if (mode === "revision") {
-            try {
-                doc.TrackRevisions = true;
-            } catch (error) {
-                throw new Error("无法开启修订模式，请确认文档未被保护。");
-            }
+            ensureTrackRevisions(doc);
         }
 
         // 块间倒序 + 块内倒序：贴前的修改不会移动贴后项的位置。
@@ -1190,107 +1694,156 @@
         var undoOps = [];
         var skipped = [];
         var located = { index: 0, exact: 0, cell: 0, fingerprint: 0 };
+        var blockCache = {};
+        var commentCache = { built: false, byTag: {} };
 
-        groups.forEach(function (group) {
-            // L1/L2：每块应用前重新定位，取实时 Range.Start 作为段内偏移基准。
-            var resolved = resolveBlockRange(group.block, doc);
-            if (!resolved) {
+        withScreenUpdatingPaused(app, function () {
+            groups.forEach(function (group) {
+                var resolved = null;
+                var resolvedAttempted = false;
                 group.ops.forEach(function (op) {
-                    skipped.push({ item: op.item, reason: "所在段落/单元格已变更，无法定位" });
-                });
-                return;
-            }
-            located[resolved.via] = (located[resolved.via] || 0) + 1;
-            var base = resolved.start;
-            group.ops.forEach(function (op) {
-                var relStart = core.mapCleanOffsetToRaw(group.block, op.item.start);
-                var relEnd = core.mapCleanOffsetToRaw(group.block, op.item.end);
-                if (relEnd < relStart) {
-                    var swap = relStart;
-                    relStart = relEnd;
-                    relEnd = swap;
-                }
-                var sub = resolveItemSubRange(doc, group.block, resolved, op.item);
-                if (!sub) {
-                    // 上下文锚点找不到目标：只读取算术区间用于诊断，绝不写入。
-                    var diagStart = base + relStart;
-                    var diagEnd = base + relEnd;
                     var expected = core.normalizeComparable(op.item.original);
-                    var diagText = null;
-                    try {
-                        diagText = rangeText(doc.Range(diagStart, diagEnd));
-                    } catch (error) {
-                        diagText = null;
+                    // 快路径：已有活批注且 Scope 精确覆盖原文时直接写入并删除批注，完全跳过段落重定位。
+                    if (op.item.type !== "insert" && (op.item._commentRef || op.item._commentTag)) {
+                        var liveComment = findCommentForItem(doc, op.item, commentCache);
+                        if (liveComment) {
+                            try {
+                                var liveScope = liveComment.Scope;
+                                if (liveScope) {
+                                    var scopeText = rangeText(liveScope);
+                                    if (
+                                        scopeText !== null &&
+                                        core.normalizeComparable(scopeText) === expected
+                                    ) {
+                                        var scopeStart = toNumber(liveScope.Start);
+                                        var scopeRevised = String(op.revised == null ? "" : op.revised);
+                                        liveScope.Text = scopeRevised;
+                                        undoOps.push({
+                                            start: scopeStart,
+                                            end: scopeStart + scopeRevised.length,
+                                            text: String(op.item.original || "")
+                                        });
+                                        applied += 1;
+                                        located.comment_scope = (located.comment_scope || 0) + 1;
+                                        try {
+                                            liveComment.Delete();
+                                        } catch (delErr) {
+                                            // 批注删除失败不影响写入。
+                                        }
+                                        if (op.item._commentTag && commentCache.byTag) {
+                                            delete commentCache.byTag[op.item._commentTag];
+                                        }
+                                        op.item._commentRef = null;
+                                        op.item._commentTag = "";
+                                        if (resolved) {
+                                            delete resolved._storyText;
+                                        }
+                                        return;
+                                    }
+                                }
+                            } catch (scopeErr) {
+                                // Scope 不可用时继续走块内定位。
+                            }
+                        }
                     }
-                    if (diagText === null) {
+
+                    if (!resolvedAttempted) {
+                        resolvedAttempted = true;
+                        resolved = resolveBlockRange(group.block, doc, blockCache);
+                        if (resolved) {
+                            located[resolved.via] = (located[resolved.via] || 0) + 1;
+                        }
+                    }
+                    if (!resolved) {
+                        skipped.push({ item: op.item, reason: "所在段落/单元格已变更，无法定位" });
+                        return;
+                    }
+                    var base = resolved.start;
+                    var relStart = core.mapCleanOffsetToRaw(group.block, op.item.start);
+                    var relEnd = core.mapCleanOffsetToRaw(group.block, op.item.end);
+                    if (relEnd < relStart) {
+                        var swap = relStart;
+                        relStart = relEnd;
+                        relEnd = swap;
+                    }
+                    var sub = resolveItemSubRange(doc, group.block, resolved, op.item);
+                    if (!sub) {
+                        // 上下文锚点找不到目标：只读取算术区间用于诊断，绝不写入。
+                        var diagStart = base + relStart;
+                        var diagEnd = base + relEnd;
+                        var diagText = null;
+                        try {
+                            diagText = rangeText(doc.Range(diagStart, diagEnd));
+                        } catch (error) {
+                            diagText = null;
+                        }
+                        if (diagText === null) {
+                            skipped.push({ item: op.item, reason: "读取不到目标文本，已跳过" });
+                        } else if (core.normalizeComparable(diagText) !== expected) {
+                            skipped.push({
+                                item: op.item,
+                                reason:
+                                    "原文已变更：期望「" +
+                                    expected +
+                                    "」，实际「" +
+                                    core.normalizeComparable(diagText) +
+                                    "」"
+                            });
+                        } else {
+                            skipped.push({
+                                item: op.item,
+                                reason: "无法确认目标位置（上下文已变化），已跳过"
+                            });
+                        }
+                        return;
+                    }
+                    var absStart = sub.start;
+                    var absEnd = sub.end;
+                    var target;
+                    try {
+                        target = doc.Range(absStart, absEnd);
+                    } catch (error) {
+                        skipped.push({ item: op.item, reason: "无法创建 Range" });
+                        return;
+                    }
+                    var current = rangeText(target);
+                    if (current === null) {
                         skipped.push({ item: op.item, reason: "读取不到目标文本，已跳过" });
-                    } else if (core.normalizeComparable(diagText) !== expected) {
+                        return;
+                    }
+                    var normalizedCurrent = core.normalizeComparable(current);
+                    var matchedCurrent =
+                        normalizedCurrent === expected ||
+                        (sub.via === "expanded" &&
+                            core.normalizeComparable(stripStoryControl(current)) === expected);
+                    if (!matchedCurrent) {
                         skipped.push({
                             item: op.item,
                             reason:
                                 "原文已变更：期望「" +
                                 expected +
                                 "」，实际「" +
-                                core.normalizeComparable(diagText) +
+                                normalizedCurrent +
                                 "」"
                         });
-                    } else {
-                        skipped.push({
-                            item: op.item,
-                            reason: "无法确认目标位置（上下文已变化），已跳过"
-                        });
+                        return;
                     }
-                    return;
-                }
-                var absStart = sub.start;
-                var absEnd = sub.end;
-                var target;
-                try {
-                    target = doc.Range(absStart, absEnd);
-                } catch (error) {
-                    skipped.push({ item: op.item, reason: "无法创建 Range" });
-                    return;
-                }
-                // 校验跳过：原文对不上就绝不写入。OfficeAI 缺的正是这一步，
-                // 才会把脚注文本重复写进正文。
-                var current = rangeText(target);
-                var expected = core.normalizeComparable(op.item.original);
-                if (current === null) {
-                    skipped.push({ item: op.item, reason: "读取不到目标文本，已跳过" });
-                    return;
-                }
-                var normalizedCurrent = core.normalizeComparable(current);
-                // 扩展兜底区间里夹着隐藏控制字符：剥掉后与原文一致即可写入。
-                var matchedCurrent =
-                    normalizedCurrent === expected ||
-                    (sub.via === "expanded" &&
-                        core.normalizeComparable(stripStoryControl(current)) === expected);
-                if (!matchedCurrent) {
-                    skipped.push({
-                        item: op.item,
-                        reason:
-                            "原文已变更：期望「" +
-                            expected +
-                            "」，实际「" +
-                            normalizedCurrent +
-                            "」"
+                    try {
+                        target.Text = op.revised;
+                    } catch (error) {
+                        skipped.push({ item: op.item, reason: "写入失败：" + error.message });
+                        return;
+                    }
+                    delete resolved._storyText;
+                    // 反向操作按 UTF-16 长度记录；撤销时按 start 升序恢复。
+                    undoOps.push({
+                        start: sub.start,
+                        end: sub.start + String(op.revised || "").length,
+                        text: String(op.item.original || "")
                     });
-                    return;
-                }
-                try {
-                    target.Text = op.revised;
-                } catch (error) {
-                    skipped.push({ item: op.item, reason: "写入失败：" + error.message });
-                    return;
-                }
-                // 反向操作按 UTF-16 长度记录；撤销时按 start 升序恢复。
-                undoOps.push({
-                    start: sub.start,
-                    end: sub.start + String(op.revised || "").length,
-                    text: String(op.item.original || "")
+                    applied += 1;
+                    removeCommentFromDoc(doc, op.item, commentCache);
                 });
-                applied += 1;
-                removeCommentFromDoc(doc, op.item);
             });
         });
 
@@ -1316,23 +1869,27 @@
     }
 
     function undoItems(undoOps) {
+        var app = null;
+        try { app = getApplication(); } catch (e) { app = null; }
         var doc = getActiveDocument();
         var applied = 0;
         var skipped = [];
-        (undoOps || []).forEach(function (op) {
-            var target;
-            try {
-                target = doc.Range(op.start, op.end);
-            } catch (error) {
-                skipped.push({ op: op, reason: "无法创建 Range" });
-                return;
-            }
-            try {
-                target.Text = String(op.text || "");
-                applied += 1;
-            } catch (error) {
-                skipped.push({ op: op, reason: "写入失败：" + error.message });
-            }
+        withScreenUpdatingPaused(app, function () {
+            (undoOps || []).forEach(function (op) {
+                var target;
+                try {
+                    target = doc.Range(op.start, op.end);
+                } catch (error) {
+                    skipped.push({ op: op, reason: "无法创建 Range" });
+                    return;
+                }
+                try {
+                    target.Text = String(op.text || "");
+                    applied += 1;
+                } catch (error) {
+                    skipped.push({ op: op, reason: "写入失败：" + error.message });
+                }
+            });
         });
         return { applied: applied, skipped: skipped };
     }
@@ -1347,13 +1904,35 @@
     }
 
     function acceptAllRevisions() {
+        var app = null;
+        try { app = getApplication(); } catch (e) { app = null; }
         var doc = getActiveDocument();
-        doc.Revisions.AcceptAll();
+        try {
+            if (doc.Revisions && toNumber(doc.Revisions.Count) === 0) {
+                return;
+            }
+        } catch (error) {
+            // 无法读取 Count 时继续执行 AcceptAll。
+        }
+        withScreenUpdatingPaused(app, function () {
+            doc.Revisions.AcceptAll();
+        });
     }
 
     function rejectAllRevisions() {
+        var app = null;
+        try { app = getApplication(); } catch (e) { app = null; }
         var doc = getActiveDocument();
-        doc.Revisions.RejectAll();
+        try {
+            if (doc.Revisions && toNumber(doc.Revisions.Count) === 0) {
+                return;
+            }
+        } catch (error) {
+            // 无法读取 Count 时继续执行 RejectAll。
+        }
+        withScreenUpdatingPaused(app, function () {
+            doc.Revisions.RejectAll();
+        });
     }
 
     function getDocumentName() {
@@ -1441,7 +2020,47 @@
     // WPS 批注：展示、失效检测、清理（只清理 zhproof 自己的标签批注）
     // ------------------------------------------------------------------
 
-    function findCommentForItem(doc, item) {
+    function ensureCommentTagCache(doc, commentCache) {
+        if (!commentCache) {
+            return null;
+        }
+        if (commentCache.built) {
+            return commentCache.byTag;
+        }
+        commentCache.built = true;
+        commentCache.byTag = {};
+        try {
+            var comments = doc.Comments;
+            if (!comments) {
+                return commentCache.byTag;
+            }
+            var count = toNumber(comments.Count);
+            for (var i = 1; i <= count; i += 1) {
+                var comment = null;
+                try {
+                    comment = comments.Item(i);
+                } catch (error) {
+                    continue;
+                }
+                if (!comment) {
+                    continue;
+                }
+                var text = rangeText(comment.Range);
+                if (text === null) {
+                    continue;
+                }
+                var extracted = core.extractCommentTag(text);
+                if (extracted && !commentCache.byTag[extracted]) {
+                    commentCache.byTag[extracted] = comment;
+                }
+            }
+        } catch (error) {
+            commentCache.byTag = {};
+        }
+        return commentCache.byTag;
+    }
+
+    function findCommentForItem(doc, item, commentCache) {
         if (!doc || !item) {
             return null;
         }
@@ -1467,6 +2086,10 @@
         var tag = item._commentTag;
         if (!tag) {
             return null;
+        }
+        if (commentCache) {
+            var byTag = ensureCommentTagCache(doc, commentCache);
+            return (byTag && byTag[tag]) || null;
         }
         try {
             var comments = doc.Comments;
@@ -1498,12 +2121,12 @@
         return null;
     }
 
-    function removeCommentFromDoc(doc, item) {
+    function removeCommentFromDoc(doc, item, commentCache) {
         if (!doc || !item) {
             return false;
         }
         try {
-            var comment = findCommentForItem(doc, item);
+            var comment = findCommentForItem(doc, item, commentCache);
             if (!comment) {
                 return false;
             }
@@ -1511,6 +2134,9 @@
                 comment.Delete();
             } catch (error) {
                 return false;
+            }
+            if (item._commentTag && commentCache && commentCache.byTag) {
+                delete commentCache.byTag[item._commentTag];
             }
             item._commentRef = null;
             item._commentTag = "";
@@ -1537,6 +2163,8 @@
     }
 
     function clearProofComments() {
+        var app = null;
+        try { app = getApplication(); } catch (e) { app = null; }
         var doc = getActiveDocument();
         var deleted = 0;
         var comments = null;
@@ -1548,32 +2176,36 @@
         if (!comments) {
             return { deleted: 0 };
         }
-        var count = toNumber(comments.Count);
-        for (var i = count; i >= 1; i -= 1) {
-            var comment = null;
-            try {
-                comment = comments.Item(i);
-            } catch (error) {
-                continue;
+        withScreenUpdatingPaused(app, function () {
+            var count = toNumber(comments.Count);
+            for (var i = count; i >= 1; i -= 1) {
+                var comment = null;
+                try {
+                    comment = comments.Item(i);
+                } catch (error) {
+                    continue;
+                }
+                if (!comment) {
+                    continue;
+                }
+                var text = rangeText(comment.Range);
+                if (text === null || !core.extractCommentTag(text)) {
+                    continue;
+                }
+                try {
+                    comment.Delete();
+                    deleted += 1;
+                } catch (error) {
+                    // 单条删除失败不影响其他批注。
+                }
             }
-            if (!comment) {
-                continue;
-            }
-            var text = rangeText(comment.Range);
-            if (text === null || !core.extractCommentTag(text)) {
-                continue;
-            }
-            try {
-                comment.Delete();
-                deleted += 1;
-            } catch (error) {
-                // 单条删除失败不影响其他批注。
-            }
-        }
+        });
         return { deleted: deleted };
     }
 
     function addCommentsForItems(blocks, items) {
+        var app = null;
+        try { app = getApplication(); } catch (e) { app = null; }
         var doc = getActiveDocument();
         var comments = null;
         try {
@@ -1588,6 +2220,8 @@
         var added = 0;
         var skipped = 0;
         var failed = 0;
+        var blockCache = {};
+        var commentCache = { built: false, byTag: {} };
         // 先固定展示编号，再按“块范围降序 → 块内 start 降序 → 编号降序”处理。
         // 每插入一个 <w:commentReference/> 只会让它后面的故事区位置后移，
         // 倒序处理才能让更靠前的批注仍然按原坐标命中目标。
@@ -1612,98 +2246,105 @@
             }
             return right.num - left.num;
         });
-        entries.forEach(function (entry) {
-            var item = entry.item;
-            var num = entry.num;
-            if (!item) {
-                skipped += 1;
-                return;
-            }
-            var existing = findCommentForItem(doc, item);
-            if (existing) {
-                if (!item._commentRef) {
-                    item._commentRef = existing;
+        withScreenUpdatingPaused(app, function () {
+            entries.forEach(function (entry) {
+                var item = entry.item;
+                var num = entry.num;
+                if (!item) {
+                    skipped += 1;
+                    return;
                 }
-                skipped += 1;
-                return;
-            }
-            var block = map[item.paragraph_index];
-            if (!block) {
-                skipped += 1;
-                return;
-            }
-            var resolved = resolveBlockRange(block, doc);
-            if (!resolved) {
-                skipped += 1;
-                return;
-            }
-            try {
-                var targetRange;
-                if (block.has_objects || item.has_objects) {
-                    var blockLength = Math.max(1, Number(block.original_length || block.text.length || 1));
-                    targetRange = doc.Range(resolved.start, resolved.start + blockLength);
-                } else {
-                    var sub = resolveItemSubRange(doc, block, resolved, item);
-                    if (sub) {
-                        var subStart = sub.start;
-                        var subEnd = sub.end;
-                        if (subEnd <= subStart) {
-                            // 零长度插入点：在故事区内扩 1 个字符，批注才看得见。
-                            var storyStart = toNumber(resolved.range.Start);
-                            var storyEnd =
-                                resolved.range.End != null &&
-                                toNumber(resolved.range.End) > storyStart
-                                    ? toNumber(resolved.range.End)
-                                    : storyStart +
-                                      Math.max(
-                                          String(block.text || "").length,
-                                          Number(block.original_length) || 0
-                                      ) +
-                                      16;
-                            if (subStart + 1 <= storyEnd) {
-                                subEnd = subStart + 1;
-                            } else if (subStart - 1 >= storyStart) {
-                                subStart = subStart - 1;
-                            } else {
-                                subEnd = subStart + 1;
-                            }
-                        }
-                        targetRange = doc.Range(subStart, subEnd);
-                    } else if (item.type === "insert") {
-                        // 插入项没有可锚定的原文时退回算术区间（仍只扩 1 个字符）。
-                        var relStart = core.mapCleanOffsetToRaw(block, item.start);
-                        var relEnd = Math.max(relStart, core.mapCleanOffsetToRaw(block, item.end));
-                        var totalLength = Math.max(
-                            1,
-                            Number(block.original_length || block.text.length || 1)
-                        );
-                        if (relEnd === relStart) {
-                            var widened = Math.min(relStart + 1, totalLength);
-                            if (widened > relStart) {
-                                relEnd = widened;
-                            } else if (relStart > 0) {
-                                relEnd = relStart;
-                                relStart = Math.max(0, relStart - 1);
-                            } else {
-                                relEnd = relStart + 1;
-                            }
-                        }
-                        targetRange = doc.Range(resolved.start + relStart, resolved.start + relEnd);
-                    } else {
-                        // 找不到经过校验的子区间：宁可不加批注，也绝不贴到错误的字上。
-                        failed += 1;
-                        return;
+                var existing = findCommentForItem(doc, item, commentCache);
+                if (existing) {
+                    if (!item._commentRef) {
+                        item._commentRef = existing;
                     }
+                    skipped += 1;
+                    return;
                 }
-                var commentObj = comments.Add(targetRange, core.formatProofComment(item, num));
-                item._commentTag = core.COMMENT_TAG_PREFIX + num + "】";
-                item._commentRef = commentObj;
-                item._commentIndex = num;
-                added += 1;
-            } catch (error) {
-                // 单条失败不中断整批批注。
-                failed += 1;
-            }
+                var block = map[item.paragraph_index];
+                if (!block) {
+                    skipped += 1;
+                    return;
+                }
+                var resolved = resolveBlockRange(block, doc, blockCache);
+                if (!resolved) {
+                    skipped += 1;
+                    return;
+                }
+                try {
+                    var targetRange;
+                    if (block.has_objects || item.has_objects) {
+                        var blockLength = Math.max(1, Number(block.original_length || block.text.length || 1));
+                        targetRange = doc.Range(resolved.start, resolved.start + blockLength);
+                    } else {
+                        var sub = resolveItemSubRange(doc, block, resolved, item);
+                        if (sub) {
+                            var subStart = sub.start;
+                            var subEnd = sub.end;
+                            if (subEnd <= subStart) {
+                                // 零长度插入点：在故事区内扩 1 个字符，批注才看得见。
+                                var storyStart = toNumber(resolved.range.Start);
+                                var storyEnd =
+                                    resolved.range.End != null &&
+                                    toNumber(resolved.range.End) > storyStart
+                                        ? toNumber(resolved.range.End)
+                                        : storyStart +
+                                          Math.max(
+                                              String(block.text || "").length,
+                                              Number(block.original_length) || 0
+                                          ) +
+                                          16;
+                                if (subStart + 1 <= storyEnd) {
+                                    subEnd = subStart + 1;
+                                } else if (subStart - 1 >= storyStart) {
+                                    subStart = subStart - 1;
+                                } else {
+                                    subEnd = subStart + 1;
+                                }
+                            }
+                            targetRange = doc.Range(subStart, subEnd);
+                        } else if (item.type === "insert") {
+                            // 插入项没有可锚定的原文时退回算术区间（仍只扩 1 个字符）。
+                            var relStart = core.mapCleanOffsetToRaw(block, item.start);
+                            var relEnd = Math.max(relStart, core.mapCleanOffsetToRaw(block, item.end));
+                            var totalLength = Math.max(
+                                1,
+                                Number(block.original_length || block.text.length || 1)
+                            );
+                            if (relEnd === relStart) {
+                                var widened = Math.min(relStart + 1, totalLength);
+                                if (widened > relStart) {
+                                    relEnd = widened;
+                                } else if (relStart > 0) {
+                                    relEnd = relStart;
+                                    relStart = Math.max(0, relStart - 1);
+                                } else {
+                                    relEnd = relStart + 1;
+                                }
+                            }
+                            targetRange = doc.Range(resolved.start + relStart, resolved.start + relEnd);
+                        } else {
+                            // 找不到经过校验的子区间：宁可不加批注，也绝不贴到错误的字上。
+                            failed += 1;
+                            return;
+                        }
+                    }
+                    var commentObj = comments.Add(targetRange, core.formatProofComment(item, num));
+                    item._commentTag = core.COMMENT_TAG_PREFIX + num + "】";
+                    item._commentRef = commentObj;
+                    item._commentIndex = num;
+                    if (commentCache.built && commentCache.byTag) {
+                        commentCache.byTag[item._commentTag] = commentObj;
+                    }
+                    // comments.Add 会向故事区插入 \u0005：失效同段文本缓存，供后续更靠前条目重新读取。
+                    delete resolved._storyText;
+                    added += 1;
+                } catch (error) {
+                    // 单条失败不中断整批批注。
+                    failed += 1;
+                }
+            });
         });
         return { added: added, skipped: skipped, failed: failed };
     }
@@ -1714,6 +2355,8 @@
 
     function applySingleItem(blocks, item, mode) {
         mode = mode || "revision";
+        var app = null;
+        try { app = getApplication(); } catch (e) { app = null; }
         var doc = getActiveDocument();
         var map = blockMap(blocks);
         var block = item ? map[item.paragraph_index] : null;
@@ -1732,54 +2375,56 @@
             };
         }
         if (mode === "revision") {
+            ensureTrackRevisions(doc);
+        }
+        var scopeResult = withScreenUpdatingPaused(app, function () {
+            var comment = null;
             try {
-                doc.TrackRevisions = true;
+                comment = findCommentForItem(doc, item);
             } catch (error) {
-                throw new Error("无法开启修订模式，请确认文档未被保护。");
+                comment = null;
             }
-        }
-        var comment = null;
-        try {
-            comment = findCommentForItem(doc, item);
-        } catch (error) {
-            comment = null;
-        }
-        if (comment) {
-            try {
-                var scope = comment.Scope;
-                if (scope && item.type !== "insert") {
-                    var scopeText = rangeText(scope);
-                    if (
-                        scopeText !== null &&
-                        core.normalizeComparable(scopeText) === core.normalizeComparable(item.original)
-                    ) {
-                        var absStart = toNumber(scope.Start);
-                        var revised = String(item.revised == null ? "" : item.revised);
-                        scope.Text = revised;
-                        var undoOp = {
-                            start: absStart,
-                            end: absStart + revised.length,
-                            text: String(item.original == null ? "" : item.original)
-                        };
-                        try {
-                            comment.Delete();
-                        } catch (deleteError) {
-                            // 批注删除失败不影响已写入的修改。
+            if (comment) {
+                try {
+                    var scope = comment.Scope;
+                    if (scope && item.type !== "insert") {
+                        var scopeText = rangeText(scope);
+                        if (
+                            scopeText !== null &&
+                            core.normalizeComparable(scopeText) === core.normalizeComparable(item.original)
+                        ) {
+                            var absStart = toNumber(scope.Start);
+                            var revised = String(item.revised == null ? "" : item.revised);
+                            scope.Text = revised;
+                            var undoOp = {
+                                start: absStart,
+                                end: absStart + revised.length,
+                                text: String(item.original == null ? "" : item.original)
+                            };
+                            try {
+                                comment.Delete();
+                            } catch (deleteError) {
+                                // 批注删除失败不影响已写入的修改。
+                            }
+                            item._commentRef = null;
+                            item._commentTag = "";
+                            return {
+                                applied: 1,
+                                skipped: [],
+                                undoOps: [undoOp],
+                                located: { comment_scope: 1 },
+                                via: "comment_scope"
+                            };
                         }
-                        item._commentRef = null;
-                        item._commentTag = "";
-                        return {
-                            applied: 1,
-                            skipped: [],
-                            undoOps: [undoOp],
-                            located: { comment_scope: 1 },
-                            via: "comment_scope"
-                        };
                     }
+                } catch (error) {
+                    // Scope 读取或写入失败时退回常规块内定位。
                 }
-            } catch (error) {
-                // Scope 读取或写入失败时退回常规块内定位。
             }
+            return null;
+        });
+        if (scopeResult) {
+            return scopeResult;
         }
         var result = applyItems(blocks, [item], mode);
         result.via = "block_range";
@@ -2034,6 +2679,8 @@
     }
 
     function addReviewComments(reviewComments, blocks) {
+        var app = null;
+        try { app = getApplication(); } catch (e) { app = null; }
         var doc = getActiveDocument();
         var comments = null;
         try {
@@ -2047,31 +2694,33 @@
         var added = 0;
         var failed = 0;
         var fallbacks = 0;
-        (reviewComments || []).forEach(function (rc) {
-            var entry = rc || {};
-            try {
-                var located = locateReviewCommentRange(doc, entry, blocks);
-                if (!located || !located.range) {
+        withScreenUpdatingPaused(app, function () {
+            (reviewComments || []).forEach(function (rc) {
+                var entry = rc || {};
+                try {
+                    var located = locateReviewCommentRange(doc, entry, blocks);
+                    if (!located || !located.range) {
+                        failed += 1;
+                        return;
+                    }
+                    var text =
+                        "【" + (entry.category || "审校意见") + "】" +
+                        String(entry.comment == null ? "" : entry.comment);
+                    if (located.via === "fallback_start") {
+                        fallbacks += 1;
+                        text =
+                            "[未精确定位：" +
+                            (entry.target_id == null ? "" : entry.target_id) +
+                            (entry.anchor_text ? " " + entry.anchor_text : "") +
+                            "] " +
+                            text;
+                    }
+                    comments.Add(located.range, text);
+                    added += 1;
+                } catch (error) {
                     failed += 1;
-                    return;
                 }
-                var text =
-                    "【" + (entry.category || "审校意见") + "】" +
-                    String(entry.comment == null ? "" : entry.comment);
-                if (located.via === "fallback_start") {
-                    fallbacks += 1;
-                    text =
-                        "[未精确定位：" +
-                        (entry.target_id == null ? "" : entry.target_id) +
-                        (entry.anchor_text ? " " + entry.anchor_text : "") +
-                        "] " +
-                        text;
-                }
-                comments.Add(located.range, text);
-                added += 1;
-            } catch (error) {
-                failed += 1;
-            }
+            });
         });
         return { added: added, failed: failed, fallbacks: fallbacks };
     }

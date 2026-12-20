@@ -24,18 +24,18 @@ from zhproof.rules.punctuation import (
     is_reference_line,
 )
 
-# 虚构的 GB/T 7714 参考文献示例（含刊名「示例护理(中英文)」）。
+# 虚构的 GB/T 7714 参考文献示例（含刊名「示例工程(中英文)」）。
 REFERENCE_LINES = [
-    "张一, 李二, 王三, 等. 综合干预模式在慢性病患者中的应用评价[J]. 示例医学杂志, 2025, 47(9): 823-825.",
-    "赵四, 钱五, 孙六. 个性化护理对患者焦虑状态及自护能力的影响[J]. 现代综合医学杂志, 2025, 34(14): 2029-2032.",
-    "周七, 吴八, 郑九. 康复训练对患者炎症指标及疼痛程度的影响[J]. 示例护理(中英文), 2025, 11(6): 17-20.",
-    "陈十, 卫某. 护理干预对患者生活质量的影响及其影像特征分析[J]. 影像理论与应用研究, 2024, 33(1): 72-75.",
-    "林某, 黄某, 杨某, 等. 联合护理在早中期患者中的应用[J]. 临床护理杂志, 2024, 39(21): 2268-2273.",
-    "何某, 郭某, 马某, 等. 常规护理策略对患者的影响[J]. 实用护理杂志, 2024, 30(19): 22-25.",
-    "罗某, 梁某, 宋某, 等. 特色护理技术对患者睡眠质量的影响[J]. 南方医学, 2024, 35(13): 1948-1952.",
-    "唐某, 许某. 正念减压疗法结合人文关怀护理的应用价值[J]. 示例护理(中英文), 2024, 10(5): 86-88.",
-    "韩某, 冯某, 于某, 等. 常用护理技术在患者康复中的应用进展[J]. 护理学研究, 2022, 36(16): 2965-2967.",
-    "董某, 萧某, 程某, 等. 康复技术在患者功能恢复中的应用[J]. 现代医药教育, 2022, 20(12): 151-153.",
+    "张一, 李二, 王三, 等. 多源数据融合在城市交通流量预测中的应用评价[J]. 示例工程杂志, 2025, 47(9): 823-825.",
+    "赵四, 钱五, 孙六. 改进注意力机制对短时客流预测精度的影响[J]. 现代信息技术杂志, 2025, 34(14): 2029-2032.",
+    "周七, 吴八, 郑九. 分布式计算对大规模图数据查询性能的影响[J]. 示例工程(中英文), 2025, 11(6): 17-20.",
+    "陈十, 卫某. 特征选择方法对模型泛化能力的影响及其可解释性分析[J]. 数据科学与应用研究, 2024, 33(1): 72-75.",
+    "林某, 黄某, 杨某, 等. 集成学习在早期故障检测中的应用[J]. 智能系统学报, 2024, 39(21): 2268-2273.",
+    "何某, 郭某, 马某, 等. 常规调度策略对系统能耗的影响[J]. 控制与优化杂志, 2024, 30(19): 22-25.",
+    "罗某, 梁某, 宋某, 等. 多目标优化技术对网络资源分配效率的影响[J]. 南方信息科学, 2024, 35(13): 1948-1952.",
+    "唐某, 许某. 深度强化学习结合仿真环境的应用价值[J]. 示例工程(中英文), 2024, 10(5): 86-88.",
+    "韩某, 冯某, 于某, 等. 常用编码技术在信号恢复中的应用进展[J]. 信息工程研究, 2022, 36(16): 2965-2967.",
+    "董某, 萧某, 程某, 等. 压缩感知技术在图像重构中的应用[J]. 现代信息技术教育, 2022, 20(12): 151-153.",
 ]
 
 
@@ -94,19 +94,19 @@ def test_reference_lines_with_type_tags_are_recognized(line):
 @pytest.mark.parametrize("number", range(1, 11))
 def test_numbered_reference_lines_1_to_10_are_recognized(number):
     line = (
-        f"[{number}] 作者{number}, 某某. 护理干预研究[J]. "
-        "示例护理(中英文), 2025, 11(6): 17-20."
+        f"[{number}] 作者{number}, 某某. 算法改进研究[J]. "
+        "示例工程(中英文), 2025, 11(6): 17-20."
     )
     assert is_reference_line(line)
 
 
 def test_reference_line_without_type_tag_uses_number_and_year_volume():
-    assert is_reference_line("[1] 王某某, 李某某. 护理学导论. 北京: 人民卫生出版社, 2020: 12-15.")
-    assert is_reference_line("1. 王某某. 护理研究进展. 中华护理杂志, 2021, 56(3): 1-5.")
+    assert is_reference_line("[1] 王某某, 李某某. 数据结构导论. 北京: 示例出版社, 2020: 12-15.")
+    assert is_reference_line("1. 王某某. 算法研究进展. 计算机工程杂志, 2021, 56(3): 1-5.")
     # 正文列表、正文中的年份+例数不算参考文献。
     assert not is_reference_line("1. 研究对象")
-    assert not is_reference_line("2021年，32例患者完成随访。")
-    assert not is_reference_line("周七, 吴八, 郑九. 康复训练的影响. 示例护理(中英文), 2025, 11(6): 17-20.")
+    assert not is_reference_line("2021年，32例样本完成测试。")
+    assert not is_reference_line("周七, 吴八, 郑九. 模型压缩的影响. 示例工程(中英文), 2025, 11(6): 17-20.")
 
 
 def test_reference_line_spans_covers_section_until_exit_heading():
@@ -142,7 +142,7 @@ def test_engine_has_no_halfwidth_or_tilde_hits_on_reference_section():
 def test_paren_in_journal_name_not_flagged():
     engine = make_engine()
     line = REFERENCE_LINES[2]
-    assert "示例护理(中英文)" in line
+    assert "示例工程(中英文)" in line
     assert not any(issue.rule_id == "PUNCT_HALF_PAREN" for issue in engine.check(line))
 
 
@@ -186,7 +186,7 @@ def test_reference_exemption_ends_at_appendix():
     engine = make_engine()
     text = (
         "参考文献\n"
-        "[1] 王某某. 护理学导论[M]. 北京: 人民卫生出版社, 2020: 12-15.\n"
+        "[1] 王某某. 数据结构导论[M]. 北京: 示例出版社, 2020: 12-15.\n"
         "附录\n"
         "你好,世界."
     )
@@ -208,10 +208,10 @@ def test_pipeline_filters_rule_and_ai_fullwidth_punctuation_in_reference_section
     blocks = [
         Block(index=0, text="参考文献"),
         # 无 [J] 类型标识、无编号：engine 单独看会报半角，但位于参考文献区应被 pipeline 过滤。
-        Block(index=1, text="王某某, 李某某. 护理学导论. 北京: 人民卫生出版社, 2020: 12-15."),
+        Block(index=1, text="王某某, 李某某. 数据结构导论. 北京: 示例出版社, 2020: 12-15."),
         Block(
             index=2,
-            text="周七, 吴八, 郑九. 康复训练的影响. 示例护理(中英文), 2025, 11(6): 17-20.",
+            text="周七, 吴八, 郑九. 模型压缩的影响. 示例工程(中英文), 2025, 11(6): 17-20.",
         ),
         Block(index=3, text="附录"),
         Block(index=4, text="你好,世界."),
@@ -222,8 +222,8 @@ def test_pipeline_filters_rule_and_ai_fullwidth_punctuation_in_reference_section
 
     provider = RawProvider(
         "<p0>参考文献</p0>\n"
-        "<p1>王某某，李某某。护理学导论。北京：人民卫生出版社，2020：12—15。</p1>\n"
-        "<p2>周七，吴八，郑九。康复训练的影响。示例护理（中英文），2025，11（6）：17-20。</p2>\n"
+        "<p1>王某某，李某某。数据结构导论。北京：示例出版社，2020：12—15。</p1>\n"
+        "<p2>周七，吴八，郑九。模型压缩的影响。示例工程（中英文），2025，11（6）：17-20。</p2>\n"
         "<p3>附录</p3>\n"
         "<p4>你好,世界.</p4>"
     )
@@ -254,7 +254,7 @@ def test_ref_punct_to_fullwidth_helper():
     assert _is_ref_punct_to_fullwidth(item("1-5", "1—5"))
     assert not _is_ref_punct_to_fullwidth(item("测试", "示例"))
     assert not _is_ref_punct_to_fullwidth(item(",", ", "))  # 补空格不是全角化
-    assert not _is_ref_punct_to_fullwidth(item("护理", "护理学"))
+    assert not _is_ref_punct_to_fullwidth(item("模型", "模型学"))
 
 
 # ---------------------------------------------------------------------------
@@ -417,14 +417,18 @@ def test_journal_prompt_contains_verbatim_opening_and_extracted_rules():
         "参考文献中统一使用英文半角符号",
         "严禁将参考文献的英文标点或刊名中的 (中英文) 等括号改为中文全角标点",
         "[3-4]",
+        "1.2 研究对象与筛选标准",
+        "c²",
+        "χ²",
         "（X±SD）",
         "（X±SD，单位）",
         "[n(%)]",
         "mmol·L-1",
-        "Cronbach′s α",
+        "信度系数 α",
         "20 d",
         "55 kg",
-        "不编造临床或实验数据",
+        "不编造研究或实验数据",
+        "不得编造、补全或改动研究数据",
         "20 字以内",
         "AI 校对建议",
     ):

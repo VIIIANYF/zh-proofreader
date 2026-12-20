@@ -35,7 +35,7 @@ BUILTIN_CONFIG: dict[str, Any] = {
             "api_key_env": "OPENAI_API_KEY",
             "model": "gpt-4o-mini",
             "temperature": 0.0,
-            "max_tokens": 8192,
+            "max_tokens": None,
             "timeout_seconds": 180,
             "thinking_mode": "default",
             "reasoning_effort": "medium",
@@ -66,7 +66,6 @@ BUILTIN_CONFIG: dict[str, Any] = {
         "use_active_provider_auth": False,
         "headers": {},
     },
-    "review": {"nursing_skill_dir": ""},
     "server": {"host": "127.0.0.1", "port": 8765, "token": ""},
 }
 
@@ -105,6 +104,20 @@ def _validate_provider(provider: Any, warnings: list[str]) -> dict[str, Any]:
     provider["id"] = provider_id
     provider["type"] = provider_type
     provider.setdefault("display_name", provider_id)
+    if "preset_id" in provider:
+        provider["preset_id"] = str(provider.get("preset_id") or "").strip()
+    if "models" in provider and provider.get("models") is not None:
+        raw_models = provider.get("models")
+        if not isinstance(raw_models, list):
+            raise ConfigError(f"{provider_id}: models 必须是字符串数组")
+        deduped_models: list[str] = []
+        seen_models: set[str] = set()
+        for entry in raw_models:
+            name = str(entry or "").strip()
+            if name and name not in seen_models:
+                seen_models.add(name)
+                deduped_models.append(name)
+        provider["models"] = deduped_models
     if provider_type == "openai_compatible":
         if not str(provider.get("base_url") or "").strip():
             warnings.append(f"{provider_id}: 未设置 base_url")
@@ -148,15 +161,11 @@ def validate_config(raw: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
             warnings.append(f"active_provider 不存在，已切换为 {active}")
     data["active_provider"] = active
     data.setdefault("version", 1)
-    # 旧版配置可能没有 embedding/review 段：静默补齐默认值，不产生警告。
+    # 旧版配置可能没有 embedding 段：静默补齐默认值，不产生警告。
     embedding = copy.deepcopy(BUILTIN_CONFIG["embedding"])
     if isinstance(data.get("embedding"), dict):
         embedding.update(copy.deepcopy(data["embedding"]))
     data["embedding"] = embedding
-    review = copy.deepcopy(BUILTIN_CONFIG["review"])
-    if isinstance(data.get("review"), dict):
-        review.update(copy.deepcopy(data["review"]))
-    data["review"] = review
     return data, warnings
 
 
@@ -221,6 +230,26 @@ def upsert_provider(
     return result
 
 
+def delete_provider(data: dict[str, Any], provider_id: str) -> dict[str, Any]:
+    """删除指定供应商；禁止删除 mock 或最后一个供应商。"""
+    target = str(provider_id or "").strip()
+    if not target:
+        raise ConfigError("provider_id 不能为空")
+    if target == "mock":
+        raise ConfigError("内置本地演示供应商 mock 不可删除")
+    result = copy.deepcopy(data)
+    providers = list(result.get("providers") or [])
+    if not any(item.get("id") == target for item in providers):
+        raise ConfigError(f"未找到 provider：{target}")
+    remaining = [item for item in providers if item.get("id") != target]
+    if not remaining:
+        raise ConfigError("至少需要保留一个供应商")
+    result["providers"] = remaining
+    if result.get("active_provider") == target:
+        result["active_provider"] = remaining[0]["id"]
+    return result
+
+
 def provider_public_view(provider: dict[str, Any]) -> dict[str, Any]:
     """返回给本地 UI 的配置；本地单机，保留字段以便编辑。"""
     view = copy.deepcopy(provider)
@@ -274,23 +303,3 @@ def update_embedding_config(data: dict[str, Any], emb: dict[str, Any]) -> dict[s
     result["embedding"] = merged
     return result
 
-
-def get_review_config(data: dict[str, Any]) -> dict[str, Any]:
-    """返回合并默认值后的 review 配置。"""
-    defaults = copy.deepcopy(BUILTIN_CONFIG["review"])
-    raw = data.get("review") if isinstance(data, dict) else None
-    if isinstance(raw, dict):
-        defaults.update(copy.deepcopy(raw))
-    return defaults
-
-
-def update_review_config(data: dict[str, Any], review: dict[str, Any]) -> dict[str, Any]:
-    """不改动入参，返回更新 review 配置后的新配置。"""
-    result = copy.deepcopy(data)
-    merged = copy.deepcopy(BUILTIN_CONFIG["review"])
-    if isinstance(result.get("review"), dict):
-        merged.update(copy.deepcopy(result["review"]))
-    if isinstance(review, dict):
-        merged.update(copy.deepcopy(review))
-    result["review"] = merged
-    return result

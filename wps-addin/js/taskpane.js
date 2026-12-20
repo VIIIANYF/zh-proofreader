@@ -3,15 +3,24 @@
 
     var core = window.ZhProofCore || {};
     var wps = window.ZhProofWps || {};
+    var icons = window.ZhProofIcons || {};
 
-    var PANEL_VERSION = "0.4.1";
+    var PANEL_VERSION = "0.5.0";
     var DEFAULT_SERVICE_URL = "http://127.0.0.1:8765";
     var DEFAULT_PROMPT_ID = "journal_full_context";
     var CHECK_KEYS = [
         "typo", "grammar", "punctuation", "logic_consistency",
         "terminology", "numbering", "space", "enter"
     ];
-    var SCIENCE_GROUP_ORDER = ["数据与科学性", "统计与方法", "逻辑与论证", "结构与内容", "文字与体例"];
+    var GENERAL_SCIENCE_GROUP_ORDER = ["逻辑严密性", "论点与论据一致性", "数据与事实表述准确性", "前后矛盾", "通用学术规范"];
+    var SCIENCE_GROUP_ORDER = GENERAL_SCIENCE_GROUP_ORDER;
+    var SEVERITY_META = {
+        high: { label: "严重", rank: 0, cls: "sev-high" },
+        medium: { label: "中等", rank: 1, cls: "sev-medium" },
+        low: { label: "建议", rank: 2, cls: "sev-low" }
+    };
+    var SCIENCE_DOC_TYPE_PREF_KEY = "zhproof.scienceDocType";
+    var SCIENCE_DOC_TYPES = ["academic_paper", "research_report", "technical_doc", "thesis_review"];
     var CN_NUM = ["一", "二", "三", "四", "五", "六", "七", "八", "九", "十", "十一", "十二"];
 
     var state = {
@@ -21,14 +30,24 @@
         health: null,
         providers: [],
         activeProvider: "",
+        presets: [],
+        envStatus: {},
+        providerMode: "preset",
+        providerDraft: null,
+        isNewProviderDraft: false,
+        selectedPresetId: "deepseek",
+        fetchedModels: [],
+        fetchedEndpoint: "",
+        fetchedSelection: {},
+        modelFetchSeq: 0,
+        fetchingModels: false,
+        testingProvider: false,
         prompts: [],
         activePromptId: DEFAULT_PROMPT_ID,
         kbs: [],
         kbSelected: {},
         embedding: {},
         embeddingResolved: null,
-        review: { nursing_skill_dir: "" },
-        skill: null,
         docInfo: null,
         blocks: [],
         tables: [],
@@ -40,21 +59,20 @@
         scanning: false,
         scanAbort: null,
         scanFinished: false,
-        science: {
-            comments: [],
-            markdown: "",
-            statsResults: [],
-            searchResults: [],
-            warnings: [],
-            sourceMode: "",
-            skillSource: "",
-            reasoning: "",
-            exportPath: ""
-        },
+        scienceDocType: "academic_paper",
+        science: null,
+        scienceFinished: false,
+        scienceBlocks: [],
         scienceBusy: false,
         scienceAbort: null,
+        wpsBusy: false,
+        _lastRevisionBadgeCount: null,
         toastTimer: null
     };
+
+    state.scienceDocType = readScienceDocTypePref();
+    state.science = createEmptyScienceState();
+    state.scienceFinished = state.science.finished;
 
     // ------------------------------------------------------------------
     // 基础工具
@@ -138,22 +156,90 @@
         return String(error.message || error);
     }
 
+    function statusIconFor(kind, fallback) {
+        if (kind === "success" || kind === "ok") {
+            return "check-circle";
+        }
+        if (kind === "error" || kind === "err") {
+            return "alert-circle";
+        }
+        if (kind === "warning" || kind === "warn") {
+            return "alert-triangle";
+        }
+        if (kind === "loading" || kind === "active") {
+            return "loader-2";
+        }
+        return fallback || "info";
+    }
+
+    function renderIconText(el, iconName, text, opts) {
+        if (!el) {
+            return;
+        }
+        opts = opts || {};
+        el.innerHTML = "";
+        if (iconName && typeof icons.el === "function") {
+            el.appendChild(icons.el(iconName, opts.size || "xs", opts.spin ? "zp-spin" : ""));
+        }
+        var span = makeSpan(opts.textClass || "", text === undefined || text === null ? "" : String(text));
+        el.appendChild(span);
+    }
+
+    function setBtn(btn, iconName, label, opts) {
+        if (!btn) {
+            return;
+        }
+        if (typeof icons.setButton === "function") {
+            icons.setButton(btn, iconName, label, opts);
+        } else {
+            btn.textContent = label || "";
+        }
+    }
+
+    function togglePasswordInput(inputId, btnId) {
+        var input = $(inputId);
+        var btn = $(btnId);
+        if (!input) {
+            return;
+        }
+        var show = input.type === "password";
+        input.type = show ? "text" : "password";
+        if (btn) {
+            setBtn(btn, show ? "eye-off" : "eye", "", { size: "sm" });
+            btn.title = show ? "隐藏密钥" : "显示密钥";
+        }
+    }
+
     function setStatus(message, kind) {
         var bar = $("statusBar");
         if (bar) {
-            bar.textContent = message || "";
             bar.className = kind || "";
+            renderIconText(bar, statusIconFor(kind, "info"), message || "", {
+                size: "xs",
+                spin: kind === "loading"
+            });
         }
     }
 
     function setConnection(connected, text) {
         state.connected = Boolean(connected);
         var el = $("status");
-        if (!el) {
-            return;
+        if (el) {
+            el.className = "status " + (connected ? "success" : "error");
+            renderIconText(
+                el,
+                connected ? "check-circle" : "alert-circle",
+                text || (connected ? "已连接本地服务" : "未连接本地服务"),
+                { size: "xs", textClass: "status-text" }
+            );
         }
-        el.textContent = text || (connected ? "已连接本地服务" : "未连接本地服务");
-        el.className = "status " + (connected ? "success" : "error");
+        var pill = $("serviceConnPill");
+        if (pill) {
+            pill.className = "pill " + (connected ? "ok" : "err");
+            renderIconText(pill, connected ? "check-circle" : "x-circle", connected ? "已连接" : "未连接", {
+                size: "xs"
+            });
+        }
     }
 
     function toast(message, kind) {
@@ -161,8 +247,15 @@
         if (!el) {
             return;
         }
-        el.textContent = message || "";
         el.className = "toast" + (kind ? " " + kind : "") + (message ? "" : " hidden");
+        if (message) {
+            renderIconText(el, statusIconFor(kind, "info"), message, {
+                size: "xs",
+                spin: kind === "loading"
+            });
+        } else {
+            el.innerHTML = "";
+        }
         if (state.toastTimer) {
             clearTimeout(state.toastTimer);
         }
@@ -189,8 +282,15 @@
             }
         });
         var text = list.join("\n");
-        el.textContent = text;
-        el.classList.toggle("hidden", !text);
+        if (text) {
+            el.classList.add("with-icon");
+            renderIconText(el, "alert-triangle", text, { size: "xs" });
+            el.classList.remove("hidden");
+        } else {
+            el.innerHTML = "";
+            el.classList.add("hidden");
+            el.classList.remove("with-icon");
+        }
     }
 
     // ------------------------------------------------------------------
@@ -469,10 +569,19 @@
         saveSettings();
         var el = $("status");
         if (el) {
-            el.textContent = "正在连接本地服务…";
             el.className = "status";
+            renderIconText(el, "loader-2", "正在连接本地服务…", {
+                size: "xs",
+                spin: true,
+                textClass: "status-text"
+            });
         }
-        setStatus("正在连接 " + state.serviceUrl + " …");
+        var connPill = $("serviceConnPill");
+        if (connPill) {
+            connPill.className = "pill muted";
+            renderIconText(connPill, "loader-2", "连接中", { size: "xs", spin: true });
+        }
+        setStatus("正在连接 " + state.serviceUrl + " …", "loading");
         return apiRequest("/health").then(function (health) {
             applyHealth(health);
             setStatus("已连接本地服务（服务 " + (health.version || "?") + "，面板 " + PANEL_VERSION + "）。", "success");
@@ -480,8 +589,7 @@
                 soft(loadProviders()),
                 soft(loadPrompts()),
                 soft(loadKbs()),
-                soft(loadEmbeddingConfig()),
-                soft(loadReviewConfig())
+                soft(loadEmbeddingConfig())
             ]).then(function () {
                 refreshDocumentInfo();
                 return health;
@@ -518,8 +626,55 @@
     }
 
     // ------------------------------------------------------------------
-    // 供应商（设置页）
+    // 供应商（设置页 · C 端预设导入 + 自定义 API + 在线获取模型）
     // ------------------------------------------------------------------
+
+    var PRESET_CATEGORIES = [
+        { key: "china", label: "国内常用" },
+        { key: "global", label: "国际常用" },
+        { key: "local", label: "本地与网关" }
+    ];
+
+    var PRESET_HOST_MATCHERS = [
+        ["api.deepseek.com", "deepseek"],
+        ["dashscope.aliyuncs.com", "dashscope"],
+        ["api.openai.com", "openai"],
+        ["api.moonshot.cn", "moonshot"],
+        ["open.bigmodel.cn", "zhipu"],
+        ["ark.cn-beijing.volces.com", "volcengine"],
+        ["volces.com", "volcengine"],
+        ["api.siliconflow.cn", "siliconflow"],
+        ["openrouter.ai", "openrouter"],
+        ["generativelanguage.googleapis.com", "gemini"],
+        [":11434", "ollama"]
+    ];
+
+    function cloneObj(value) {
+        if (!value || typeof value !== "object") {
+            return {};
+        }
+        try {
+            return JSON.parse(JSON.stringify(value));
+        } catch (error) {
+            return {};
+        }
+    }
+
+    function normalizeModelList(raw) {
+        if (!Array.isArray(raw)) {
+            return [];
+        }
+        var out = [];
+        var seen = {};
+        raw.forEach(function (entry) {
+            var name = String(entry || "").trim();
+            if (name && !seen[name]) {
+                seen[name] = true;
+                out.push(name);
+            }
+        });
+        return out;
+    }
 
     function eligibleProviders() {
         return state.providers.filter(function (provider) {
@@ -527,9 +682,7 @@
         });
     }
 
-    function selectedProvider() {
-        var select = $("providerSelect");
-        var id = select ? select.value : "";
+    function findSavedProvider(id) {
         var list = eligibleProviders();
         for (var i = 0; i < list.length; i += 1) {
             if (list[i].id === id) {
@@ -539,12 +692,150 @@
         return null;
     }
 
+    function findProviderPreset(presetId) {
+        var key = String(presetId || "").trim().toLowerCase();
+        var list = state.presets || [];
+        for (var i = 0; i < list.length; i += 1) {
+            if (String(list[i].id || "").toLowerCase() === key) {
+                return list[i];
+            }
+        }
+        return null;
+    }
+
+    function inferPresetIdFromProvider(provider) {
+        if (!provider || typeof provider !== "object") {
+            return "";
+        }
+        var type = String(provider.type || "openai_compatible").toLowerCase();
+        if (type !== "openai_compatible") {
+            return "";
+        }
+        var explicit = String(provider.preset_id || "").trim().toLowerCase();
+        if (explicit && findProviderPreset(explicit)) {
+            return explicit;
+        }
+        var id = String(provider.id || "").trim().toLowerCase();
+        if (id && findProviderPreset(id)) {
+            return id;
+        }
+        var baseUrl = String(provider.base_url || "").trim().toLowerCase();
+        if (baseUrl) {
+            for (var i = 0; i < PRESET_HOST_MATCHERS.length; i += 1) {
+                if (baseUrl.indexOf(PRESET_HOST_MATCHERS[i][0]) !== -1) {
+                    return PRESET_HOST_MATCHERS[i][1];
+                }
+            }
+        }
+        return "";
+    }
+
+    function buildDraftFromPreset(preset) {
+        if (!preset) {
+            return {
+                id: "custom-" + Date.now(),
+                type: "openai_compatible",
+                display_name: "自定义 OpenAI 兼容服务",
+                base_url: "",
+                chat_path: "/chat/completions",
+                models_path: "/models",
+                model: "",
+                models: [],
+                temperature: 0.0,
+                max_tokens: null,
+                timeout_seconds: 180,
+                thinking_mode: "default",
+                reasoning_effort: "medium",
+                thinking_dialect: "auto",
+                extra_body: {}
+            };
+        }
+        return {
+            id: preset.id,
+            preset_id: preset.id,
+            type: preset.type || "openai_compatible",
+            display_name: preset.display_name || preset.id,
+            base_url: preset.base_url || "",
+            chat_path: preset.chat_path || "/chat/completions",
+            models_path: preset.models_path || "/models",
+            api_key_env: preset.api_key_env || "",
+            model: preset.default_model || "",
+            models: [],
+            temperature: 0.0,
+            max_tokens: preset.max_tokens === undefined ? null : preset.max_tokens,
+            timeout_seconds: preset.timeout_seconds || 180,
+            thinking_mode: preset.thinking_mode || "default",
+            reasoning_effort: preset.reasoning_effort || "medium",
+            thinking_dialect: preset.thinking_dialect || "auto",
+            extra_body: {}
+        };
+    }
+
+    function selectedProvider() {
+        var select = $("providerSelect");
+        var id = select ? select.value : "";
+        return findSavedProvider(id);
+    }
+
     function providerIdForCheck() {
         var select = $("providerSelect");
-        if (select && select.value) {
+        if (select && select.value && select.value !== "__new__") {
             return select.value;
         }
         return state.activeProvider || "";
+    }
+
+    function setInlineFeedback(elId, kind, text, iconOverride) {
+        var el = $(elId);
+        if (!el) {
+            return;
+        }
+        if (!text) {
+            el.innerHTML = "";
+            el.className = "inline-feedback hidden";
+            return;
+        }
+        el.className = "inline-feedback " + (kind || "info");
+        var iconName = iconOverride || statusIconFor(kind, "info");
+        renderIconText(el, iconName, text, {
+            size: "xs",
+            spin: kind === "loading"
+        });
+    }
+
+    function updateVendorBadge(elId, vendorKey, size) {
+        var el = $(elId);
+        if (!el || typeof icons.vendorEl !== "function") {
+            return;
+        }
+        var badge = icons.vendorEl(vendorKey || "custom", size || "md");
+        el.className = badge.className;
+        el.style.cssText = badge.style.cssText;
+        el.innerHTML = badge.innerHTML;
+        el.setAttribute("aria-hidden", "true");
+    }
+
+    function resetTransientProviderFeedback() {
+        state.modelFetchSeq += 1;
+        state.fetchingModels = false;
+        state.fetchedModels = [];
+        state.fetchedEndpoint = "";
+        state.fetchedSelection = {};
+        setInlineFeedback("modelFetchStatus", "", "");
+        setInlineFeedback("providerTestFeedback", "", "");
+        if ($("modelPickerDrawer")) {
+            $("modelPickerDrawer").classList.add("hidden");
+        }
+        if ($("modelSearchInput")) {
+            $("modelSearchInput").value = "";
+        }
+        if ($("addModelRow")) {
+            $("addModelRow").classList.add("hidden");
+        }
+        if ($("btnFetchModels")) {
+            $("btnFetchModels").disabled = false;
+            setBtn($("btnFetchModels"), "cloud-download", "获取可用模型", { size: "xs" });
+        }
     }
 
     function renderProviderSelect() {
@@ -552,11 +843,13 @@
         if (!select) {
             return;
         }
+        var prev = select.value;
         select.innerHTML = "";
         eligibleProviders().forEach(function (provider) {
             var option = document.createElement("option");
             option.value = provider.id;
-            option.textContent = (provider.display_name || provider.id) + " (" + (provider.type || "?") + ")";
+            var activeTag = provider.id === state.activeProvider ? " · 当前启用" : "";
+            option.textContent = (provider.display_name || provider.id) + activeTag;
             select.appendChild(option);
         });
         if (!state.providers.length) {
@@ -564,40 +857,360 @@
             empty.value = "";
             empty.textContent = "（无可用供应商）";
             select.appendChild(empty);
-        } else if (state.activeProvider) {
+        } else if (state.isNewProviderDraft) {
+            var draftOpt = document.createElement("option");
+            draftOpt.value = "__new__";
+            draftOpt.textContent = "＋ 新建供应商（未保存）";
+            select.appendChild(draftOpt);
+            select.value = "__new__";
+        } else if (state.activeProvider && findSavedProvider(state.activeProvider)) {
             setSelectValue(select, state.activeProvider);
-            if (select.value !== state.activeProvider) {
-                select.selectedIndex = 0;
+        } else if (prev && findSavedProvider(prev)) {
+            setSelectValue(select, prev);
+        } else {
+            select.selectedIndex = 0;
+        }
+        updateDeleteProviderButton();
+    }
+
+    function updateDeleteProviderButton() {
+        var btn = $("btnDeleteProvider");
+        if (!btn) {
+            return;
+        }
+        var sel = selectedProvider();
+        var locked = state.isNewProviderDraft || !sel || sel.id === "mock" || eligibleProviders().length <= 1;
+        btn.disabled = locked;
+        btn.title = locked
+            ? (sel && sel.id === "mock" ? "内置本地演示供应商不可删除" : "当前不可删除")
+            : "删除供应商：" + (sel.display_name || sel.id);
+    }
+
+    function renderPresetQuickRow() {
+        var row = $("presetQuickRow");
+        if (!row) {
+            return;
+        }
+        row.innerHTML = "";
+        var popular = (state.presets || []).filter(function (preset) {
+            return Boolean(preset && preset.popular);
+        });
+        popular.forEach(function (preset) {
+            var chip = document.createElement("button");
+            chip.type = "button";
+            chip.className = "preset-chip" + (state.selectedPresetId === preset.id ? " active" : "");
+            chip.title = preset.display_name || preset.id;
+            if (typeof icons.vendorEl === "function") {
+                chip.appendChild(icons.vendorEl(preset.icon || preset.id, "sm"));
+            }
+            chip.appendChild(makeSpan("", preset.short_name || preset.display_name || preset.id));
+            chip.addEventListener("click", function () {
+                applyPresetSelection(preset.id);
+            });
+            row.appendChild(chip);
+        });
+    }
+
+    function renderPresetSelect() {
+        var select = $("providerPresetSelect");
+        if (!select) {
+            return;
+        }
+        select.innerHTML = "";
+        var presets = state.presets || [];
+        if (!presets.length) {
+            var empty = document.createElement("option");
+            empty.value = "";
+            empty.textContent = "（预设目录暂不可用）";
+            select.appendChild(empty);
+            return;
+        }
+        PRESET_CATEGORIES.forEach(function (cat) {
+            var groupItems = presets.filter(function (preset) {
+                return preset.category === cat.key;
+            });
+            if (!groupItems.length) {
+                return;
+            }
+            var optgroup = document.createElement("optgroup");
+            optgroup.label = cat.label;
+            groupItems.forEach(function (preset) {
+                var option = document.createElement("option");
+                option.value = preset.id;
+                option.textContent = preset.display_name || preset.id;
+                optgroup.appendChild(option);
+            });
+            select.appendChild(optgroup);
+        });
+        if (state.selectedPresetId && findProviderPreset(state.selectedPresetId)) {
+            select.value = state.selectedPresetId;
+        } else if (presets.length) {
+            state.selectedPresetId = presets[0].id;
+            select.value = state.selectedPresetId;
+        }
+        renderPresetQuickRow();
+        renderPresetInfoCard();
+    }
+
+    function renderPresetInfoCard() {
+        var preset = findProviderPreset(state.selectedPresetId);
+        var card = $("presetInfoCard");
+        var localWrap = $("presetBaseUrlWrap");
+        var localInput = $("provPresetBaseUrl");
+        updateVendorBadge("presetVendorIcon", preset ? (preset.icon || preset.id) : "custom", "md");
+        if (localWrap) {
+            localWrap.classList.toggle("hidden", !(preset && preset.editable_base_url));
+        }
+        if (localInput && preset && preset.editable_base_url) {
+            localInput.value = ($("provBaseUrl") && $("provBaseUrl").value) || preset.base_url || "";
+            localInput.placeholder = preset.base_url || "http://127.0.0.1:8000/v1";
+        }
+        if (!card) {
+            return;
+        }
+        card.innerHTML = "";
+        if (!preset) {
+            card.classList.add("hidden");
+            return;
+        }
+        card.classList.remove("hidden");
+        var top = makeDiv("preset-info-top", "");
+        var saved = findSavedProvider(preset.id);
+        var currentUrl = (state.providerDraft && state.providerDraft.base_url) || preset.base_url || "";
+        if (currentUrl) {
+            var ep = makeSpan("endpoint-pill", currentUrl);
+            ep.title = currentUrl;
+            top.appendChild(ep);
+        }
+        var statusPill = makeSpan("pill " + (saved ? "ok" : "muted"), saved ? "已配置" : "待填写");
+        top.appendChild(statusPill);
+        card.appendChild(top);
+        if (preset.description) {
+            card.appendChild(makeDiv("", preset.description));
+        }
+    }
+
+    function updateProviderModeUI() {
+        var mode = state.providerMode === "custom" ? "custom" : "preset";
+        var tabs = document.querySelectorAll("#providerModeTabs .seg-tab");
+        for (var i = 0; i < tabs.length; i += 1) {
+            var isActive = tabs[i].getAttribute("data-provider-mode") === mode;
+            tabs[i].classList.toggle("active", isActive);
+            tabs[i].setAttribute("aria-selected", isActive ? "true" : "false");
+        }
+        if ($("providerPresetPane")) {
+            $("providerPresetPane").classList.toggle("hidden", mode !== "preset");
+        }
+        if ($("providerCustomPane")) {
+            $("providerCustomPane").classList.toggle("hidden", mode !== "custom");
+        }
+        if ($("provAdvBaseUrlWrap")) {
+            $("provAdvBaseUrlWrap").classList.toggle("hidden", mode !== "preset");
+        }
+
+        var draft = state.providerDraft || {};
+        var type = String(draft.type || "openai_compatible");
+        if (mode === "preset") {
+            type = "openai_compatible";
+        }
+        if ($("provCustomBaseUrlWrap")) {
+            $("provCustomBaseUrlWrap").classList.toggle("hidden", type !== "openai_compatible");
+        }
+        if ($("provAcpFields")) {
+            $("provAcpFields").classList.toggle("hidden", type !== "acp_stdio");
+        }
+        if ($("providerAuthSection")) {
+            $("providerAuthSection").classList.toggle("hidden", type !== "openai_compatible");
+        }
+        if ($("providerModelsSection")) {
+            $("providerModelsSection").classList.toggle("hidden", type === "mock");
+        }
+        var vendorKey = mode === "preset" && state.selectedPresetId
+            ? state.selectedPresetId
+            : (typeof icons.inferVendorKey === "function" ? icons.inferVendorKey(draft) : "custom");
+        updateVendorBadge("activeVendorBadge", vendorKey, "md");
+        updateDeleteProviderButton();
+    }
+
+    function switchProviderMode(mode) {
+        var next = mode === "custom" ? "custom" : "preset";
+        if (state.providerMode === next) {
+            return;
+        }
+        state.providerMode = next;
+        if (next === "preset") {
+            var inferred = inferPresetIdFromProvider(state.providerDraft || {});
+            var targetPresetId = inferred || state.selectedPresetId || (state.presets[0] && state.presets[0].id) || "deepseek";
+            applyPresetSelection(targetPresetId, true);
+        } else {
+            if (!state.providerDraft) {
+                state.providerDraft = buildDraftFromPreset(null);
+            }
+            delete state.providerDraft.preset_id;
+            updateProviderModeUI();
+            fillProviderQuickFields(state.providerDraft);
+            renderProviderKeyHint();
+            renderProviderModels();
+            syncProviderJsonFromForm();
+        }
+    }
+
+    function selectSavedProvider(provider) {
+        resetTransientProviderFeedback();
+        state.isNewProviderDraft = false;
+        state.providerDraft = provider ? cloneObj(provider) : buildDraftFromPreset(findProviderPreset("deepseek"));
+        if (!state.providerDraft.type) {
+            state.providerDraft.type = "openai_compatible";
+        }
+        var inferred = inferPresetIdFromProvider(state.providerDraft);
+        if (inferred && state.providerDraft.type === "openai_compatible") {
+            state.providerMode = "preset";
+            state.selectedPresetId = inferred;
+        } else {
+            state.providerMode = "custom";
+            if (inferred) {
+                state.selectedPresetId = inferred;
             }
         }
-        fillProviderForm(selectedProvider());
+        renderProviderSelect();
+        renderPresetSelect();
+        fillProviderForm(state.providerDraft);
+        updateProviderModeUI();
+    }
+
+    function startNewProviderDraft() {
+        resetTransientProviderFeedback();
+        state.isNewProviderDraft = true;
+        var presets = state.presets || [];
+        var pick = null;
+        for (var i = 0; i < presets.length; i += 1) {
+            if (presets[i].popular && !findSavedProvider(presets[i].id)) {
+                pick = presets[i];
+                break;
+            }
+        }
+        if (!pick) {
+            pick = findProviderPreset("deepseek") || presets[0] || null;
+        }
+        state.providerMode = "preset";
+        state.selectedPresetId = pick ? pick.id : "";
+        state.providerDraft = buildDraftFromPreset(pick);
+        renderProviderSelect();
+        renderPresetSelect();
+        fillProviderForm(state.providerDraft);
+        updateProviderModeUI();
+        setStatus("已新建供应商草稿，填入 API 密钥并点击“保存并启用”。");
+    }
+
+    function applyPresetSelection(presetId, preserveDraft) {
+        var preset = findProviderPreset(presetId);
+        if (!preset) {
+            return;
+        }
+        resetTransientProviderFeedback();
+        state.providerMode = "preset";
+        state.selectedPresetId = preset.id;
+        var saved = !preserveDraft ? findSavedProvider(preset.id) : null;
+        if (saved) {
+            state.isNewProviderDraft = false;
+            var merged = cloneObj(saved);
+            merged.preset_id = preset.id;
+            if (!merged.base_url) {
+                merged.base_url = preset.base_url || "";
+            }
+            if (!merged.api_key_env && preset.api_key_env) {
+                merged.api_key_env = preset.api_key_env;
+            }
+            state.providerDraft = merged;
+        } else if (preserveDraft && state.providerDraft && state.providerDraft.type === "openai_compatible") {
+            state.providerDraft.preset_id = preset.id;
+            if (!state.providerDraft.base_url) {
+                state.providerDraft.base_url = preset.base_url || "";
+            }
+            if (!state.providerDraft.api_key_env && preset.api_key_env) {
+                state.providerDraft.api_key_env = preset.api_key_env;
+            }
+        } else {
+            state.isNewProviderDraft = true;
+            state.providerDraft = buildDraftFromPreset(preset);
+        }
+        renderProviderSelect();
+        renderPresetSelect();
+        fillProviderForm(state.providerDraft);
+        updateProviderModeUI();
     }
 
     function fillProviderForm(provider) {
-        if (!$("providerJson")) {
-            return;
+        var obj = provider || {};
+        if ($("providerJson")) {
+            $("providerJson").value = Object.keys(obj).length ? JSON.stringify(obj, null, 2) : "";
         }
-        $("providerJson").value = provider ? JSON.stringify(provider, null, 2) : "";
-        fillProviderQuickFields(provider || {});
+        fillProviderQuickFields(obj);
+        renderPresetInfoCard();
+        renderProviderKeyHint();
+        renderProviderModels();
     }
 
     function fillProviderQuickFields(provider) {
-        if (!$("provBaseUrl")) {
-            return;
+        var p = provider || {};
+        if ($("provId")) {
+            $("provId").value = p.id || "";
         }
-        $("provBaseUrl").value = provider.base_url || "";
-        $("provModel").value = provider.model || "";
-        $("provApiKey").value = provider.api_key || "";
-        $("provApiKeyEnv").value = provider.api_key_env || "";
-        setSelectValue($("provThinkingMode"), provider.thinking_mode || "default");
-        setSelectValue($("provReasoningEffort"), provider.reasoning_effort || "medium");
-        setSelectValue($("provThinkingDialect"), provider.thinking_dialect || "auto");
-        var timeout = provider.timeout_seconds;
-        $("provTimeout").value = timeout === undefined || timeout === null ? "" : String(timeout);
+        if ($("provType")) {
+            setSelectValue($("provType"), p.type || "openai_compatible");
+        }
+        if ($("provDisplayName")) {
+            $("provDisplayName").value = p.display_name || "";
+        }
+        if ($("provBaseUrl")) {
+            $("provBaseUrl").value = p.base_url || "";
+        }
+        if ($("provAdvBaseUrl")) {
+            $("provAdvBaseUrl").value = p.base_url || "";
+        }
+        if ($("provPresetBaseUrl")) {
+            $("provPresetBaseUrl").value = p.base_url || "";
+        }
+        if ($("provChatPath")) {
+            $("provChatPath").value = p.chat_path || "/chat/completions";
+        }
+        if ($("provModelsPath")) {
+            $("provModelsPath").value = p.models_path || "/models";
+        }
+        if ($("provModel")) {
+            $("provModel").value = p.model || "";
+        }
+        if ($("provApiKey")) {
+            $("provApiKey").value = p.api_key || "";
+        }
+        if ($("provApiKeyEnv")) {
+            $("provApiKeyEnv").value = p.api_key_env || "";
+        }
+        if ($("provAcpCommand")) {
+            $("provAcpCommand").value = p.command || "";
+        }
+        if ($("provAcpArgs")) {
+            $("provAcpArgs").value = Array.isArray(p.args) ? p.args.join(" ") : (p.args || "");
+        }
+        if ($("provAcpCwd")) {
+            $("provAcpCwd").value = p.cwd || "";
+        }
+        setSelectValue($("provThinkingMode"), p.thinking_mode || "default");
+        setSelectValue($("provReasoningEffort"), p.reasoning_effort || "medium");
+        setSelectValue($("provThinkingDialect"), p.thinking_dialect || "auto");
+        if ($("provTimeout")) {
+            var timeout = p.timeout_seconds;
+            $("provTimeout").value = timeout === undefined || timeout === null ? "" : String(timeout);
+        }
+        if ($("provMaxTokens")) {
+            var maxTokens = p.max_tokens;
+            var mtNum = maxTokens === undefined || maxTokens === null || maxTokens === "" ? NaN : Number(maxTokens);
+            $("provMaxTokens").value = !isNaN(mtNum) && mtNum > 0 ? String(Math.floor(mtNum)) : "";
+        }
     }
 
     function parseProviderJson() {
-        var text = ($("providerJson").value || "").trim();
+        var text = ($("providerJson") && $("providerJson").value || "").trim();
         if (!text) {
             return null;
         }
@@ -612,40 +1225,101 @@
     function providerFromQuickFields() {
         var obj = parseProviderJson();
         if (!obj) {
-            var base = selectedProvider();
-            obj = base ? JSON.parse(JSON.stringify(base)) : { id: "custom-" + Date.now(), type: "openai_compatible" };
+            obj = state.providerDraft ? cloneObj(state.providerDraft) : buildDraftFromPreset(findProviderPreset(state.selectedPresetId));
         }
-        var baseUrl = ($("provBaseUrl").value || "").trim();
-        if (baseUrl) {
-            obj.base_url = baseUrl;
+        var provId = ($("provId") && $("provId").value || "").trim();
+        if (provId) {
+            obj.id = provId;
+        } else if (state.providerMode === "preset" && state.selectedPresetId) {
+            obj.id = state.selectedPresetId;
+        } else if (!obj.id) {
+            obj.id = "custom-" + Date.now();
+        }
+        var type = state.providerMode === "preset"
+            ? "openai_compatible"
+            : (($("provType") && $("provType").value) || obj.type || "openai_compatible");
+        obj.type = type;
+
+        if (state.providerMode === "preset" && state.selectedPresetId) {
+            obj.preset_id = state.selectedPresetId;
+            var preset = findProviderPreset(state.selectedPresetId);
+            if (!obj.display_name && preset) {
+                obj.display_name = preset.display_name || preset.id;
+            }
+        } else if (state.providerMode === "custom") {
+            var displayName = ($("provDisplayName") && $("provDisplayName").value || "").trim();
+            if (displayName) {
+                obj.display_name = displayName;
+            } else if (!obj.display_name) {
+                obj.display_name = obj.id;
+            }
+            delete obj.preset_id;
+        }
+
+        if (type === "openai_compatible") {
+            var baseUrl = ($("provBaseUrl") && $("provBaseUrl").value || "").trim();
+            if (baseUrl) {
+                obj.base_url = baseUrl;
+            } else {
+                delete obj.base_url;
+            }
+            var chatPath = ($("provChatPath") && $("provChatPath").value || "").trim();
+            obj.chat_path = chatPath || "/chat/completions";
+            var modelsPath = ($("provModelsPath") && $("provModelsPath").value || "").trim();
+            obj.models_path = modelsPath || "/models";
+            var apiKey = ($("provApiKey") && $("provApiKey").value || "").trim();
+            if (apiKey) {
+                obj.api_key = apiKey;
+            } else {
+                delete obj.api_key;
+            }
+            var keyEnv = ($("provApiKeyEnv") && $("provApiKeyEnv").value || "").trim();
+            if (keyEnv) {
+                obj.api_key_env = keyEnv;
+            } else {
+                delete obj.api_key_env;
+            }
+            obj.thinking_mode = ($("provThinkingMode") && $("provThinkingMode").value) || "default";
+            obj.reasoning_effort = ($("provReasoningEffort") && $("provReasoningEffort").value) || "medium";
+            obj.thinking_dialect = ($("provThinkingDialect") && $("provThinkingDialect").value) || "auto";
+            if ($("provMaxTokens")) {
+                var maxTokensText = ($("provMaxTokens").value || "").trim();
+                var maxTokensVal = maxTokensText ? parseInt(maxTokensText, 10) : NaN;
+                obj.max_tokens = !isNaN(maxTokensVal) && maxTokensVal > 0 ? maxTokensVal : null;
+            }
+        } else if (type === "acp_stdio") {
+            obj.command = ($("provAcpCommand") && $("provAcpCommand").value || "").trim();
+            var argsRaw = ($("provAcpArgs") && $("provAcpArgs").value || "").trim();
+            obj.args = argsRaw ? argsRaw.split(/\s+/).filter(Boolean) : [];
+            obj.cwd = ($("provAcpCwd") && $("provAcpCwd").value || "").trim();
+            obj.permission_mode = obj.permission_mode || "deny";
+            delete obj.base_url;
+            delete obj.api_key;
+            delete obj.api_key_env;
         } else {
             delete obj.base_url;
+            delete obj.api_key;
+            delete obj.api_key_env;
         }
-        var model = ($("provModel").value || "").trim();
+
+        var model = ($("provModel") && $("provModel").value || "").trim();
         if (model) {
             obj.model = model;
         } else {
             delete obj.model;
         }
-        var apiKey = ($("provApiKey").value || "").trim();
-        if (apiKey) {
-            obj.api_key = apiKey;
-        } else {
-            delete obj.api_key;
+
+        if (state.providerDraft && Array.isArray(state.providerDraft.models)) {
+            obj.models = normalizeModelList(state.providerDraft.models);
+        } else if (Array.isArray(obj.models)) {
+            obj.models = normalizeModelList(obj.models);
         }
-        var keyEnv = ($("provApiKeyEnv").value || "").trim();
-        if (keyEnv) {
-            obj.api_key_env = keyEnv;
-        } else {
-            delete obj.api_key_env;
-        }
-        obj.thinking_mode = $("provThinkingMode").value || "default";
-        obj.reasoning_effort = $("provReasoningEffort").value || "medium";
-        obj.thinking_dialect = $("provThinkingDialect").value || "auto";
-        var timeout = parseInt($("provTimeout").value, 10);
+
+        var timeout = $("provTimeout") ? parseInt($("provTimeout").value, 10) : NaN;
         if (!isNaN(timeout) && timeout > 0) {
             obj.timeout_seconds = timeout;
         }
+        state.providerDraft = cloneObj(obj);
         return obj;
     }
 
@@ -654,7 +1328,12 @@
             return;
         }
         try {
-            $("providerJson").value = JSON.stringify(providerFromQuickFields(), null, 2);
+            var updated = providerFromQuickFields();
+            $("providerJson").value = JSON.stringify(updated, null, 2);
+            renderPresetInfoCard();
+            renderProviderKeyHint();
+            updateActiveModelPill();
+            updateProviderModeUI();
         } catch (error) {
             // 保留原 JSON。
         }
@@ -663,77 +1342,689 @@
     function syncProviderFormFromJson() {
         var obj = parseProviderJson();
         if (obj) {
+            state.providerDraft = cloneObj(obj);
+            var inferred = inferPresetIdFromProvider(obj);
+            if (inferred) {
+                state.selectedPresetId = inferred;
+            }
             fillProviderQuickFields(obj);
+            renderPresetInfoCard();
+            renderProviderKeyHint();
+            renderProviderModels();
+            updateProviderModeUI();
         }
     }
 
-    function loadProviders() {
+    function renderProviderKeyHint() {
+        var el = $("provKeyHint");
+        if (!el) {
+            return;
+        }
+        var apiKey = ($("provApiKey") && $("provApiKey").value || "").trim();
+        var envName = ($("provApiKeyEnv") && $("provApiKeyEnv").value || "").trim();
+        var preset = state.providerMode === "preset" ? findProviderPreset(state.selectedPresetId) : null;
+        if (!envName && preset && preset.api_key_env) {
+            envName = preset.api_key_env;
+        }
+        var envMap = state.envStatus || {};
+        var envDetected = Boolean(envName && (envMap[envName] || (preset && preset.api_key_env === envName && preset.env_detected)));
+
+        if (apiKey) {
+            var isPlaceholder = /^\$\{[A-Za-z_][A-Za-z0-9_]*\}$/.test(apiKey);
+            el.className = "key-hint ok";
+            renderIconText(
+                el,
+                "check-circle",
+                isPlaceholder ? ("将读取环境变量引用 " + apiKey) : "已填写 API 密钥（仅保存在本机配置文件）。",
+                { size: "xs" }
+            );
+            return;
+        }
+        if (envName && envDetected) {
+            el.className = "key-hint ok";
+            renderIconText(el, "check-circle", "已检测到环境变量 " + envName + "，留空即可直接使用。", { size: "xs" });
+            return;
+        }
+        if (preset && preset.requires_api_key === false) {
+            el.className = "key-hint muted";
+            renderIconText(
+                el,
+                "info",
+                envName
+                    ? ("本地/兼容网关通常可留空密钥；如需鉴权请填写密钥或设置环境变量 " + envName + "。")
+                    : "当前供应商默认无需 API 密钥。",
+                { size: "xs" }
+            );
+            return;
+        }
+        if (envName) {
+            el.className = "key-hint warn";
+            renderIconText(el, "alert-triangle", "未检测到环境变量。请填写 API 密钥，或设置环境变量 " + envName + "。", { size: "xs" });
+            return;
+        }
+        el.className = "key-hint muted";
+        renderIconText(el, "key-round", "请填写 API 密钥；若网关无需鉴权可留空。", { size: "xs" });
+    }
+
+    function updateActiveModelPill() {
+        var pill = $("activeModelPill");
+        if (!pill) {
+            return;
+        }
+        var active = ($("provModel") && $("provModel").value || "").trim();
+        if (active) {
+            pill.textContent = active;
+            pill.title = "当前启用模型：" + active;
+            pill.className = "pill";
+            pill.classList.remove("hidden");
+        } else {
+            pill.textContent = "";
+            pill.className = "pill muted hidden";
+        }
+    }
+
+    function setActiveModel(modelId) {
+        var name = String(modelId || "").trim();
+        if (!name) {
+            return;
+        }
+        if ($("provModel")) {
+            $("provModel").value = name;
+        }
+        if (!state.providerDraft) {
+            state.providerDraft = providerFromQuickFields();
+        }
+        state.providerDraft.model = name;
+        syncProviderJsonFromForm();
+        renderProviderModels();
+    }
+
+    function removeImportedModel(modelId) {
+        if (!state.providerDraft) {
+            return;
+        }
+        var list = normalizeModelList(state.providerDraft.models || []);
+        var next = list.filter(function (item) {
+            return item !== modelId;
+        });
+        state.providerDraft.models = next;
+        if (($("provModel") && $("provModel").value || "").trim() === modelId) {
+            var fallback = next.length ? next[0] : "";
+            if ($("provModel")) {
+                $("provModel").value = fallback;
+            }
+            state.providerDraft.model = fallback;
+        }
+        syncProviderJsonFromForm();
+        renderProviderModels();
+    }
+
+    function renderProviderModels() {
+        var box = $("providerModelBox");
+        updateActiveModelPill();
+        if (!box) {
+            return;
+        }
+        box.innerHTML = "";
+        var draft = state.providerDraft || {};
+        var imported = normalizeModelList(draft.models || []);
+        var activeModel = ($("provModel") && $("provModel").value || draft.model || "").trim();
+        var preset = state.providerMode === "preset" ? findProviderPreset(state.selectedPresetId) : null;
+        var recommended = preset && Array.isArray(preset.recommended_models) ? preset.recommended_models : [];
+        var extraRec = recommended.filter(function (name) {
+            return imported.indexOf(name) === -1;
+        });
+
+        if (!imported.length && !extraRec.length) {
+            box.className = "model-box empty";
+            box.appendChild(makeDiv("model-empty-text", "点击右上角“获取可用模型”在线拉取并导入，或点击下方“添加模型”手动输入。"));
+            return;
+        }
+
+        box.className = "model-box" + (!imported.length ? " empty" : "");
+        if (imported.length) {
+            box.appendChild(makeDiv("model-group-label", "已导入模型（" + imported.length + "，点击设为当前启用）"));
+            var chips = makeDiv("model-chips", "");
+            imported.forEach(function (name) {
+                var isActive = name === activeModel;
+                var chip = makeDiv("model-chip" + (isActive ? " active" : ""), "");
+                chip.title = isActive ? ("当前启用：" + name) : ("点击启用：" + name);
+                if (isActive && typeof icons.el === "function") {
+                    chip.appendChild(icons.el("check", "xs"));
+                }
+                chip.appendChild(makeSpan("model-chip-text", name));
+                var rm = document.createElement("button");
+                rm.type = "button";
+                rm.className = "model-chip-remove";
+                rm.title = "从列表移除 " + name;
+                rm.setAttribute("aria-label", "移除模型 " + name);
+                if (typeof icons.el === "function") {
+                    rm.appendChild(icons.el("x", "xs"));
+                } else {
+                    rm.textContent = "×";
+                }
+                rm.addEventListener("click", function (ev) {
+                    ev.stopPropagation();
+                    removeImportedModel(name);
+                });
+                chip.appendChild(rm);
+                chip.addEventListener("click", function () {
+                    setActiveModel(name);
+                });
+                chips.appendChild(chip);
+            });
+            box.appendChild(chips);
+        } else {
+            box.appendChild(makeDiv("model-empty-text", "尚未导入模型；可点击“获取可用模型”在线选择，或点选下方推荐模型。"));
+        }
+
+        if (extraRec.length) {
+            var recWrap = makeDiv("model-rec-section", "");
+            recWrap.appendChild(makeDiv("model-group-label", "常用推荐（点击一键填入）"));
+            var recChips = makeDiv("model-chips", "");
+            extraRec.forEach(function (name) {
+                var isActive = name === activeModel;
+                var chip = makeDiv("model-chip recommended" + (isActive ? " active" : ""), "");
+                chip.title = "点击使用推荐模型：" + name;
+                if (isActive && typeof icons.el === "function") {
+                    chip.appendChild(icons.el("check", "xs"));
+                }
+                chip.appendChild(makeSpan("model-chip-text", name));
+                chip.addEventListener("click", function () {
+                    setActiveModel(name);
+                });
+                recChips.appendChild(chip);
+            });
+            recWrap.appendChild(recChips);
+            box.appendChild(recWrap);
+        }
+    }
+
+    function filteredFetchedModels() {
+        var keyword = ($("modelSearchInput") && $("modelSearchInput").value || "").trim().toLowerCase();
+        var list = state.fetchedModels || [];
+        if (!keyword) {
+            return list;
+        }
+        return list.filter(function (item) {
+            var id = String(item.id || "").toLowerCase();
+            var owner = String(item.owned_by || "").toLowerCase();
+            var display = String(item.display_name || "").toLowerCase();
+            return id.indexOf(keyword) !== -1 || owner.indexOf(keyword) !== -1 || display.indexOf(keyword) !== -1;
+        });
+    }
+
+    function updateModelSelectedSummary() {
+        var el = $("modelSelectedSummary");
+        var importBtn = $("btnImportModels");
+        var count = Object.keys(state.fetchedSelection || {}).filter(function (key) {
+            return Boolean(state.fetchedSelection[key]);
+        }).length;
+        if (el) {
+            el.textContent = "已选 " + count + " 个模型";
+        }
+        if (importBtn) {
+            importBtn.disabled = count === 0;
+        }
+    }
+
+    function renderModelPicker() {
+        var drawer = $("modelPickerDrawer");
+        var listEl = $("modelPickerList");
+        var metaEl = $("modelPickerMeta");
+        if (!drawer || !listEl) {
+            return;
+        }
+        var total = (state.fetchedModels || []).length;
+        var visible = filteredFetchedModels();
+        if (metaEl) {
+            metaEl.textContent = visible.length === total ? (total + " 个") : (visible.length + "/" + total);
+        }
+        listEl.innerHTML = "";
+        if (!visible.length) {
+            listEl.appendChild(makeDiv("model-empty-text", total ? "没有匹配的模型，换个关键词试试。" : "上游未返回模型。"));
+            updateModelSelectedSummary();
+            return;
+        }
+        var activeModel = ($("provModel") && $("provModel").value || "").trim();
+        visible.forEach(function (item) {
+            var id = String(item.id || "");
+            var row = makeDiv("model-option-row", "");
+            var cb = document.createElement("input");
+            cb.type = "checkbox";
+            cb.checked = Boolean(state.fetchedSelection[id]);
+            cb.addEventListener("change", function () {
+                if (cb.checked) {
+                    state.fetchedSelection[id] = true;
+                } else {
+                    delete state.fetchedSelection[id];
+                }
+                updateModelSelectedSummary();
+            });
+            row.appendChild(cb);
+
+            var main = makeDiv("model-option-main", "");
+            main.appendChild(makeSpan("model-option-id", id));
+            var subParts = [];
+            if (item.display_name && item.display_name !== id) {
+                subParts.push(item.display_name);
+            }
+            if (item.owned_by) {
+                subParts.push(item.owned_by);
+            }
+            if (subParts.length) {
+                main.appendChild(makeSpan("model-option-owner", subParts.join(" · ")));
+            }
+            row.appendChild(main);
+
+            var useBtn = document.createElement("button");
+            useBtn.type = "button";
+            useBtn.className = "mini ghost model-use-btn";
+            setBtn(useBtn, id === activeModel ? "check" : "", id === activeModel ? "当前" : "选用", { size: "xs" });
+            useBtn.addEventListener("click", function (ev) {
+                ev.stopPropagation();
+                if (!state.providerDraft) {
+                    state.providerDraft = providerFromQuickFields();
+                }
+                var existing = normalizeModelList(state.providerDraft.models || []);
+                if (existing.indexOf(id) === -1) {
+                    existing.push(id);
+                }
+                state.providerDraft.models = existing;
+                state.fetchedSelection[id] = true;
+                setActiveModel(id);
+                renderModelPicker();
+                setInlineFeedback("modelFetchStatus", "success", "已选用模型：" + id, "check-circle");
+            });
+            row.appendChild(useBtn);
+
+            row.addEventListener("click", function (ev) {
+                if (ev.target === cb || ev.target === useBtn) {
+                    return;
+                }
+                cb.checked = !cb.checked;
+                if (cb.checked) {
+                    state.fetchedSelection[id] = true;
+                } else {
+                    delete state.fetchedSelection[id];
+                }
+                updateModelSelectedSummary();
+            });
+            listEl.appendChild(row);
+        });
+        updateModelSelectedSummary();
+    }
+
+    function importSelectedModels() {
+        var picked = Object.keys(state.fetchedSelection || {}).filter(function (key) {
+            return Boolean(state.fetchedSelection[key]);
+        });
+        if (!picked.length) {
+            toast("请先勾选要导入的模型", "warning");
+            return;
+        }
+        if (!state.providerDraft) {
+            state.providerDraft = providerFromQuickFields();
+        }
+        var current = normalizeModelList(state.providerDraft.models || []);
+        var merged = normalizeModelList(current.concat(picked));
+        state.providerDraft.models = merged;
+        var currentModel = ($("provModel") && $("provModel").value || "").trim();
+        if (!currentModel && merged.length) {
+            $("provModel").value = merged[0];
+            state.providerDraft.model = merged[0];
+        }
+        syncProviderJsonFromForm();
+        renderProviderModels();
+        if ($("modelPickerDrawer")) {
+            $("modelPickerDrawer").classList.add("hidden");
+        }
+        setInlineFeedback("modelFetchStatus", "success", "已导入 " + picked.length + " 个模型（当前共 " + merged.length + " 个），请记得点击“保存并启用”。", "check-circle");
+        setStatus("已导入 " + picked.length + " 个模型到当前供应商配置。", "success");
+        toast("已导入 " + picked.length + " 个模型", "success");
+    }
+
+    function openAddModelRow(open) {
+        var row = $("addModelRow");
+        var input = $("newModelInput");
+        if (!row) {
+            return;
+        }
+        row.classList.toggle("hidden", !open);
+        if (open && input) {
+            input.value = "";
+            input.focus();
+        }
+    }
+
+    function addManualModel() {
+        var input = $("newModelInput");
+        var name = (input && input.value || "").trim();
+        if (!name) {
+            toast("请输入模型 ID", "warning");
+            return;
+        }
+        if (!state.providerDraft) {
+            state.providerDraft = providerFromQuickFields();
+        }
+        var existing = normalizeModelList(state.providerDraft.models || []);
+        if (existing.indexOf(name) === -1) {
+            existing.push(name);
+        }
+        state.providerDraft.models = existing;
+        setActiveModel(name);
+        openAddModelRow(false);
+        setStatus("已添加并启用模型：" + name, "success");
+        toast("已添加模型：" + name, "success");
+    }
+
+    function describeModelFetchError(data, fallbackMsg) {
+        var code = String((data && data.error_code) || "").trim();
+        var msg = String((data && data.error) || fallbackMsg || "获取可用模型失败").trim();
+        if (code === "auth_error") {
+            return { text: msg, icon: "key-round" };
+        }
+        if (code === "invalid_config") {
+            return { text: msg, icon: "alert-triangle" };
+        }
+        if (code === "not_found" || code === "parse_error") {
+            return { text: msg, icon: "alert-triangle" };
+        }
+        if (code === "timeout" || code === "network_error" || code === "server_error" || code === "rate_limit") {
+            return { text: msg, icon: "alert-circle" };
+        }
+        return { text: msg, icon: "alert-circle" };
+    }
+
+    function fetchAvailableModels() {
+        if (!state.connected) {
+            setInlineFeedback("modelFetchStatus", "error", "未连接本地服务，请先点击上方“连接”。", "alert-circle");
+            setStatus("请先连接本地服务后再获取模型。", "error");
+            toast("请先连接本地服务", "error");
+            return;
+        }
+        var draft = providerFromQuickFields();
+        var type = String(draft.type || "openai_compatible");
+        if (type !== "openai_compatible") {
+            setInlineFeedback("modelFetchStatus", "warning", "当前供应商类型不支持远程拉取模型列表，请直接在下方填写模型名称。", "alert-triangle");
+            return;
+        }
+        var baseUrl = String(draft.base_url || "").trim();
+        if (!/^https?:\/\/[^/\s]+/i.test(baseUrl)) {
+            setInlineFeedback("modelFetchStatus", "error", "配置错误：请填写有效的 Base URL（需以 http:// 或 https:// 开头）。", "alert-triangle");
+            setStatus("Base URL 无效，无法获取可用模型。", "error");
+            toast("请填写有效的 Base URL", "error");
+            return;
+        }
+        var seq = state.modelFetchSeq + 1;
+        state.modelFetchSeq = seq;
+        state.fetchingModels = true;
+        var fetchBtn = $("btnFetchModels");
+        if (fetchBtn) {
+            fetchBtn.disabled = true;
+            setBtn(fetchBtn, "loader-2", "获取中…", { size: "xs", spin: true });
+        }
+        var host = baseUrl.replace(/^https?:\/\//i, "").split("/")[0];
+        setInlineFeedback("modelFetchStatus", "loading", "正在从 " + host + " 获取可用模型…");
+        setStatus("正在从 " + host + " 获取可用模型…", "loading");
+
+        apiRequest("/providers/models", {
+            method: "POST",
+            body: { provider: draft }
+        }).then(function (data) {
+            if (seq !== state.modelFetchSeq) {
+                return;
+            }
+            state.fetchingModels = false;
+            if (fetchBtn) {
+                fetchBtn.disabled = false;
+                setBtn(fetchBtn, "cloud-download", "获取可用模型", { size: "xs" });
+            }
+            var models = Array.isArray(data.models) ? data.models : [];
+            state.fetchedModels = models;
+            state.fetchedEndpoint = data.endpoint || "";
+            var preselected = {};
+            normalizeModelList(draft.models || []).forEach(function (id) {
+                preselected[id] = true;
+            });
+            if (draft.model) {
+                preselected[draft.model] = true;
+            }
+            state.fetchedSelection = {};
+            models.forEach(function (item) {
+                if (item && preselected[item.id]) {
+                    state.fetchedSelection[item.id] = true;
+                }
+            });
+            if (!models.length) {
+                setInlineFeedback("modelFetchStatus", "warning", "接口连接成功，但未返回任何模型，您可点击下方“添加模型”手动输入。", "alert-triangle");
+                if ($("modelPickerDrawer")) {
+                    $("modelPickerDrawer").classList.add("hidden");
+                }
+                setStatus("未获取到可用模型，可手动添加。", "warning");
+                return;
+            }
+            var latency = data.latency_ms !== undefined ? (" · " + data.latency_ms + "ms") : "";
+            setInlineFeedback(
+                "modelFetchStatus",
+                "success",
+                "成功获取 " + models.length + " 个可用模型" + latency + "，请勾选后点击“导入已选模型”。",
+                "check-circle"
+            );
+            if ($("modelPickerDrawer")) {
+                $("modelPickerDrawer").classList.remove("hidden");
+            }
+            renderModelPicker();
+            setStatus("已获取 " + models.length + " 个可用模型。", "success");
+            toast("已获取 " + models.length + " 个可用模型", "success");
+        }).catch(function (error) {
+            if (seq !== state.modelFetchSeq) {
+                return;
+            }
+            state.fetchingModels = false;
+            if (fetchBtn) {
+                fetchBtn.disabled = false;
+                setBtn(fetchBtn, "cloud-download", "获取可用模型", { size: "xs" });
+            }
+            var errData = (error && error.data) || {};
+            var detail = describeModelFetchError(errData, errorMessage(error));
+            setInlineFeedback("modelFetchStatus", "error", detail.text, detail.icon);
+            setStatus("获取可用模型失败：" + detail.text, "error");
+            toast("获取可用模型失败", "error");
+        });
+    }
+
+    function loadProviders(preferredId) {
         return apiRequest("/providers").then(function (data) {
             state.providers = data.providers || [];
             state.activeProvider = data.active_provider || data.active_id || data.active || "";
             if (state.activeProvider && typeof state.activeProvider === "object") {
                 state.activeProvider = state.activeProvider.id || "";
             }
-            renderProviderSelect();
-            if (data.warnings && data.warnings.length) {
-                showWarnings("warnings", data.warnings);
+            if (Array.isArray(data.presets)) {
+                state.presets = data.presets;
             }
-            return data;
+            if (data.env_status && typeof data.env_status === "object") {
+                state.envStatus = data.env_status;
+            }
+            var ensurePresets = state.presets.length
+                ? Promise.resolve(data)
+                : soft(apiRequest("/providers/presets").then(function (presetData) {
+                    if (presetData && Array.isArray(presetData.presets)) {
+                        state.presets = presetData.presets;
+                    }
+                    if (presetData && presetData.env_status && typeof presetData.env_status === "object") {
+                        state.envStatus = presetData.env_status;
+                    }
+                })).then(function () { return data; });
+
+            return ensurePresets.then(function () {
+                var target = (preferredId && findSavedProvider(preferredId))
+                    || (state.activeProvider && findSavedProvider(state.activeProvider))
+                    || eligibleProviders()[0]
+                    || null;
+                if (target) {
+                    selectSavedProvider(target);
+                } else {
+                    renderProviderSelect();
+                    renderPresetSelect();
+                    startNewProviderDraft();
+                }
+                if (data.warnings && data.warnings.length) {
+                    showWarnings("warnings", data.warnings);
+                }
+                return data;
+            });
         });
     }
 
     function saveProvider() {
-        var provider = parseProviderJson();
-        if (!provider) {
-            setStatus("供应商 JSON 不合法，无法保存。", "error");
-            toast("供应商 JSON 不合法", "error");
+        var provider = providerFromQuickFields();
+        if (!provider || typeof provider !== "object") {
+            setStatus("供应商配置不合法，无法保存。", "error");
+            toast("供应商配置不合法", "error");
+            return;
+        }
+        if (provider.type === "openai_compatible") {
+            var url = String(provider.base_url || "").trim();
+            if (!url || !/^https?:\/\/[^/\s]+/i.test(url)) {
+                setInlineFeedback("providerTestFeedback", "error", "请填写有效的 Base URL（需以 http:// 或 https:// 开头）。", "alert-triangle");
+                setStatus("请填写有效的 Base URL。", "error");
+                toast("请填写有效的 Base URL", "error");
+                return;
+            }
+            if (!provider.model && Array.isArray(provider.models) && provider.models.length) {
+                provider.model = provider.models[0];
+                if ($("provModel")) {
+                    $("provModel").value = provider.model;
+                }
+            }
+            if (!provider.model) {
+                setInlineFeedback("providerTestFeedback", "warning", "请先选择、拉取或填写一个当前启用模型。", "alert-triangle");
+                setStatus("请先填写或导入至少一个模型。", "warning");
+                toast("请先选择或填写模型", "warning");
+                return;
+            }
+        } else if (provider.type === "acp_stdio" && !String(provider.command || "").trim()) {
+            setInlineFeedback("providerTestFeedback", "error", "ACP 代理类型需要填写启动命令（command）。", "alert-triangle");
+            toast("请填写 ACP 启动命令", "error");
             return;
         }
         if (!provider.id) {
-            provider.id = "custom-" + Date.now();
+            provider.id = (state.providerMode === "preset" && state.selectedPresetId) || ("custom-" + Date.now());
+        }
+        if ($("providerJson")) {
             $("providerJson").value = JSON.stringify(provider, null, 2);
         }
-        setStatus("正在保存并启用供应商…");
+        setStatus("正在保存并启用供应商…", "loading");
+        setInlineFeedback("providerTestFeedback", "loading", "正在保存并启用供应商…");
         apiRequest("/providers/save", {
             method: "POST",
             body: { provider: provider, set_active: true }
         }).then(function (data) {
-            state.activeProvider = data.active_provider || data.active_id || provider.id;
-            return loadProviders().then(function () {
-                setStatus("供应商已保存并启用：" + (state.activeProvider || provider.id), "success");
+            var savedId = data.active_provider || data.active_id || provider.id;
+            state.activeProvider = savedId;
+            state.isNewProviderDraft = false;
+            if (Array.isArray(data.presets)) {
+                state.presets = data.presets;
+            }
+            if (data.env_status && typeof data.env_status === "object") {
+                state.envStatus = data.env_status;
+            }
+            return loadProviders(savedId).then(function () {
+                setInlineFeedback("providerTestFeedback", "success", "已保存并启用：" + (provider.display_name || savedId), "check-circle");
+                setStatus("供应商已保存并启用：" + savedId, "success");
                 toast("供应商已保存并启用", "success");
+                if (state.health) {
+                    state.health.active_provider = savedId;
+                    applyHealth(state.health);
+                }
                 if (data.warnings && data.warnings.length) {
                     showWarnings("warnings", data.warnings);
                 }
                 refreshDocumentInfo();
             });
         }).catch(function (error) {
-            setStatus("保存供应商失败：" + errorMessage(error), "error");
+            var msg = errorMessage(error);
+            setInlineFeedback("providerTestFeedback", "error", "保存失败：" + msg, "alert-circle");
+            setStatus("保存供应商失败：" + msg, "error");
             toast("保存供应商失败", "error");
         });
     }
 
-    function testProvider() {
-        var provider = parseProviderJson();
-        if (!provider) {
-            setStatus("供应商 JSON 不合法，无法测试。", "error");
-            toast("供应商 JSON 不合法", "error");
+    function deleteCurrentProvider() {
+        var target = selectedProvider();
+        if (!target || !target.id || state.isNewProviderDraft) {
             return;
         }
-        setStatus("正在测试供应商…");
+        if (target.id === "mock") {
+            toast("内置本地演示供应商不可删除", "warning");
+            return;
+        }
+        setStatus("正在删除供应商 " + (target.display_name || target.id) + " …", "loading");
+        apiRequest("/providers/delete", {
+            method: "POST",
+            body: { provider_id: target.id }
+        }).then(function (data) {
+            if (Array.isArray(data.presets)) {
+                state.presets = data.presets;
+            }
+            if (data.env_status && typeof data.env_status === "object") {
+                state.envStatus = data.env_status;
+            }
+            state.activeProvider = data.active_provider || state.activeProvider;
+            return loadProviders(state.activeProvider).then(function () {
+                setStatus("已删除供应商：" + (target.display_name || target.id), "success");
+                toast("已删除供应商", "success");
+            });
+        }).catch(function (error) {
+            setStatus("删除供应商失败：" + errorMessage(error), "error");
+            toast("删除供应商失败", "error");
+        });
+    }
+
+    function testProvider() {
+        if (state.testingProvider) {
+            return;
+        }
+        var provider = providerFromQuickFields();
+        if (!provider) {
+            setStatus("供应商配置不合法，无法测试。", "error");
+            toast("供应商配置不合法", "error");
+            return;
+        }
+        state.testingProvider = true;
+        var testBtn = $("btnTestProvider");
+        if (testBtn) {
+            testBtn.disabled = true;
+            setBtn(testBtn, "loader-2", "测试中…", { size: "xs", spin: true });
+        }
+        setInlineFeedback("providerTestFeedback", "loading", "正在发送测试请求，验证连通性与鉴权…");
+        setStatus("正在测试供应商…", "loading");
         apiRequest("/providers/test", {
             method: "POST",
             body: { provider: provider }
         }).then(function (data) {
+            state.testingProvider = false;
+            if (testBtn) {
+                testBtn.disabled = false;
+                setBtn(testBtn, "plug", "测试连接", { size: "xs" });
+            }
             var message = data.message || data.reply || data.model || "";
-            setStatus(
-                "供应商测试成功" + (message ? "：" + message : "") +
-                    (data.latency_ms !== undefined ? "（" + data.latency_ms + "ms）" : ""),
-                "success"
-            );
+            var latency = data.latency_ms !== undefined ? ("（" + data.latency_ms + "ms）") : "";
+            var text = "连接正常" + (message ? "：" + message : "") + latency;
+            setInlineFeedback("providerTestFeedback", "success", text, "check-circle");
+            setStatus("供应商测试成功" + (message ? "：" + message : "") + latency, "success");
             toast("供应商测试成功", "success");
         }).catch(function (error) {
-            setStatus("供应商测试失败：" + errorMessage(error), "error");
+            state.testingProvider = false;
+            if (testBtn) {
+                testBtn.disabled = false;
+                setBtn(testBtn, "plug", "测试连接", { size: "xs" });
+            }
+            var msg = errorMessage(error);
+            setInlineFeedback("providerTestFeedback", "error", "测试失败：" + msg, "alert-circle");
+            setStatus("供应商测试失败：" + msg, "error");
             toast("供应商测试失败", "error");
         });
     }
@@ -781,7 +2072,14 @@
             parts.push("复用当前供应商鉴权");
         }
         var warning = resolved.warning || resolved.error || "";
-        el.textContent = parts.join(" · ") + (warning ? (parts.length ? "；" : "") + "⚠ " + warning : "");
+        var text = parts.join(" · ") + (warning ? (parts.length ? "；" : "") + warning : "");
+        if (warning) {
+            el.className = "hint inline-icon";
+            renderIconText(el, "alert-triangle", text, { size: "xs" });
+        } else {
+            el.className = "hint";
+            el.textContent = text;
+        }
     }
 
     function loadEmbeddingConfig() {
@@ -846,58 +2144,6 @@
         }).catch(function (error) {
             setStatus("Embedding 测试失败：" + errorMessage(error), "error");
             toast("Embedding 测试失败", "error");
-        });
-    }
-
-    // ------------------------------------------------------------------
-    // 护理审校配置
-    // ------------------------------------------------------------------
-
-    function renderSkillStatus() {
-        var el = $("skillStatus");
-        if (!el) {
-            return;
-        }
-        var skill = state.skill;
-        if (!skill) {
-            el.className = "pill muted";
-            el.textContent = "未检测";
-            return;
-        }
-        if (skill.found) {
-            el.className = "pill ok";
-            el.textContent = "已检测到技能 · " + (skill.source || "local") + (skill.path ? " · " + skill.path : "");
-        } else {
-            el.className = "pill warn";
-            el.textContent = "未找到本地技能目录，将使用内置精简规则" + (skill.source ? "（" + skill.source + "）" : "");
-        }
-    }
-
-    function loadReviewConfig() {
-        return apiRequest("/review/config").then(function (data) {
-            state.review = data.review || { nursing_skill_dir: "" };
-            state.skill = data.skill || null;
-            $("nursingSkillDir").value = state.review.nursing_skill_dir || "";
-            renderSkillStatus();
-            return data;
-        });
-    }
-
-    function saveReviewConfig() {
-        var dir = ($("nursingSkillDir").value || "").trim();
-        setStatus("正在保存审校技能目录…");
-        apiRequest("/review/config", {
-            method: "POST",
-            body: { nursing_skill_dir: dir }
-        }).then(function (data) {
-            state.review = data.review || { nursing_skill_dir: dir };
-            state.skill = data.skill || null;
-            renderSkillStatus();
-            setStatus("护理审校技能目录已保存。", "success");
-            toast("审校技能目录已保存", "success");
-        }).catch(function (error) {
-            setStatus("保存审校技能目录失败：" + errorMessage(error), "error");
-            toast("保存失败", "error");
         });
     }
 
@@ -1217,7 +2463,7 @@
             var reindexBtn = document.createElement("button");
             reindexBtn.type = "button";
             reindexBtn.className = "mini ghost";
-            reindexBtn.textContent = "重建索引";
+            setBtn(reindexBtn, "refresh-cw", "重建索引", { size: "xs" });
             reindexBtn.addEventListener("click", function () {
                 reindexKb(kb);
             });
@@ -1225,7 +2471,7 @@
             var deleteBtn = document.createElement("button");
             deleteBtn.type = "button";
             deleteBtn.className = "mini ghost danger-text";
-            deleteBtn.textContent = "删除";
+            setBtn(deleteBtn, "trash-2", "删除", { size: "xs" });
             deleteBtn.addEventListener("click", function () {
                 deleteKb(kb);
             });
@@ -1501,6 +2747,34 @@
     // 文档信息 & 修订徽标
     // ------------------------------------------------------------------
 
+    function updateRevisionBadge(count) {
+        var badge = $("revisionBadge");
+        if (!badge) {
+            return;
+        }
+        if (count === null || count === undefined || isNaN(Number(count))) {
+            if (state.docInfo && (state.docInfo.name || state.docInfo.full_name)) {
+                var fallbackCount = Number(state.docInfo.revision_count) || 0;
+                if (state._lastRevisionBadgeCount !== fallbackCount || badge.classList.contains("hidden")) {
+                    state._lastRevisionBadgeCount = fallbackCount;
+                    renderIconText(badge, "git-compare", "修订留痕 · " + fallbackCount + " 处", { size: "xs" });
+                    badge.classList.remove("hidden");
+                }
+            } else if (!badge.classList.contains("hidden")) {
+                state._lastRevisionBadgeCount = null;
+                badge.classList.add("hidden");
+            }
+            return;
+        }
+        var num = Number(count);
+        if (state._lastRevisionBadgeCount === num && !badge.classList.contains("hidden")) {
+            return;
+        }
+        state._lastRevisionBadgeCount = num;
+        renderIconText(badge, "git-compare", "修订留痕 · " + num + " 处", { size: "xs" });
+        badge.classList.remove("hidden");
+    }
+
     function refreshRevisionBadge() {
         var badge = $("revisionBadge");
         if (!badge) {
@@ -1514,17 +2788,7 @@
         } catch (error) {
             count = null;
         }
-        if (count === null || count === undefined || isNaN(Number(count))) {
-            if (state.docInfo && (state.docInfo.name || state.docInfo.full_name)) {
-                badge.textContent = "修订留痕 · " + (Number(state.docInfo.revision_count) || 0) + " 处";
-                badge.classList.remove("hidden");
-            } else {
-                badge.classList.add("hidden");
-            }
-            return;
-        }
-        badge.textContent = "修订留痕 · " + Number(count) + " 处";
-        badge.classList.remove("hidden");
+        updateRevisionBadge(count);
     }
 
     function refreshDocumentInfo() {
@@ -1538,7 +2802,11 @@
         }
         state.docInfo = info || null;
         renderDocumentInfo();
-        refreshRevisionBadge();
+        if (info && info.revision_count !== undefined && info.revision_count !== null) {
+            updateRevisionBadge(info.revision_count);
+        } else {
+            updateRevisionBadge(null);
+        }
     }
 
     function renderDocumentInfo() {
@@ -1572,11 +2840,18 @@
         box.appendChild(meta);
         if (warn) {
             if (!info.saved) {
-                warn.textContent = "⚠ 文档尚未保存：当前仅能用实时文本块审校，脚注、合并单元格等完整 OOXML 结构可能无法提取。建议先在 WPS 中按 Ctrl+S 保存为 .docx，再点击“刷新”开始科学性审校。";
+                warn.classList.add("with-icon");
+                renderIconText(
+                    warn,
+                    "alert-triangle",
+                    "文档尚未保存：当前仅能用实时文本块审校，脚注、合并单元格等完整 OOXML 结构可能无法提取。建议先在 WPS 中按 Ctrl+S 保存为 .docx，再点击“刷新”开始科学性审校。",
+                    { size: "xs" }
+                );
                 warn.classList.remove("hidden");
             } else {
-                warn.textContent = "";
+                warn.innerHTML = "";
                 warn.classList.add("hidden");
+                warn.classList.remove("with-icon");
             }
         }
     }
@@ -1707,7 +2982,7 @@
         var selectAllBtn = $("btnSelectAll");
         if (selectAllBtn) {
             var allSelected = selectable.length > 0 && selectedCount === selectable.length;
-            selectAllBtn.textContent = allSelected ? "取消全选" : "全选";
+            setBtn(selectAllBtn, allSelected ? "x-circle" : "check-square", allSelected ? "取消全选" : "全选", { size: "xs" });
             selectAllBtn.disabled = !selectable.length;
         }
         var applyBtn = $("btnApply");
@@ -1758,6 +3033,7 @@
         var objectItem = isObjectItem(item);
         var fixable = item.fixable !== false;
         var card = makeDiv("item" + (objectItem ? " object-item" : ""), "");
+        item._cardEl = card;
 
         var head = makeDiv("item-head", "");
         var checkbox = document.createElement("input");
@@ -1808,7 +3084,7 @@
         var locateBtn = document.createElement("button");
         locateBtn.type = "button";
         locateBtn.className = "mini ghost";
-        locateBtn.textContent = "定位";
+        setBtn(locateBtn, "crosshair", "定位", { size: "xs" });
         locateBtn.addEventListener("click", function () {
             locateProofItem(item);
         });
@@ -1818,7 +3094,7 @@
         var ignoreBtn = document.createElement("button");
         ignoreBtn.type = "button";
         ignoreBtn.className = "mini ghost";
-        ignoreBtn.textContent = "忽略";
+        setBtn(ignoreBtn, "eye-off", "忽略", { size: "xs" });
         ignoreBtn.addEventListener("click", function () {
             ignoreProofItem(item);
         });
@@ -1827,11 +3103,11 @@
         var applyBtn = document.createElement("button");
         applyBtn.type = "button";
         applyBtn.className = "mini";
-        applyBtn.textContent = "应用";
+        setBtn(applyBtn, "check", "应用", { size: "xs" });
         applyBtn.disabled = objectItem || !fixable;
         applyBtn.title = applyBtn.disabled ? "含对象或仅提示的条目不可自动应用" : "以当前处理方式写入 WPS";
         applyBtn.addEventListener("click", function () {
-            applySingleProofItem(item);
+            applySingleProofItem(item, applyBtn);
         });
         actions.appendChild(applyBtn);
 
@@ -1867,12 +3143,243 @@
         state.previewRanges = [];
     }
 
-    function setProofProgress(percent) {
-        var bar = $("progressBar");
-        if (bar) {
-            var p = Math.max(0, Math.min(100, Math.round(percent)));
-            bar.style.width = p + "%";
+    function nextPaint(fn) {
+        if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
+            window.requestAnimationFrame(function () {
+                setTimeout(fn, 0);
+            });
+        } else {
+            setTimeout(fn, 16);
         }
+    }
+
+    function createThinkingWriter(boxId, preId) {
+        var pending = [];
+        var hasContent = false;
+        var flushTimer = null;
+
+        function flush() {
+            if (flushTimer) {
+                clearTimeout(flushTimer);
+                flushTimer = null;
+            }
+            if (!pending.length) {
+                return;
+            }
+            var box = $(boxId);
+            var pre = $(preId);
+            if (!pre || (box && !box.open)) {
+                return;
+            }
+            var batch = pending.join("");
+            pending = [];
+            var nearBottom = (pre.scrollHeight - pre.scrollTop - pre.clientHeight) < 48;
+            pre.appendChild(document.createTextNode(batch));
+            if (nearBottom) {
+                pre.scrollTop = pre.scrollHeight;
+            }
+        }
+
+        function scheduleFlush() {
+            if (flushTimer) {
+                return;
+            }
+            flushTimer = setTimeout(function () {
+                flushTimer = null;
+                if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
+                    window.requestAnimationFrame(flush);
+                } else {
+                    flush();
+                }
+            }, 120);
+        }
+
+        return {
+            reset: function () {
+                if (flushTimer) {
+                    clearTimeout(flushTimer);
+                    flushTimer = null;
+                }
+                pending = [];
+                hasContent = false;
+                var pre = $(preId);
+                if (pre) {
+                    pre.textContent = "";
+                }
+                var box = $(boxId);
+                if (box) {
+                    box.classList.add("hidden");
+                    box.open = false;
+                }
+            },
+            append: function (text) {
+                if (!text) {
+                    return;
+                }
+                pending.push(String(text));
+                var box = $(boxId);
+                if (!hasContent) {
+                    hasContent = true;
+                    if (box) {
+                        box.classList.remove("hidden");
+                    }
+                }
+                // 折叠时不执行任何 DOM 文本写入或滚动计算，展开时再一次性刷新。
+                if (!box || box.open) {
+                    scheduleFlush();
+                }
+            },
+            flush: flush,
+            hasContent: function () {
+                return hasContent;
+            }
+        };
+    }
+
+    function createProgressController(opts) {
+        var wrapId = opts.wrapId;
+        var barId = opts.barId;
+        var pctId = opts.pctId;
+        var textId = opts.textId;
+        var value = 0;
+        var ceiling = 0;
+        var tauMs = 18000;
+        var timer = null;
+        var lastTick = 0;
+        var kind = "idle";
+
+        function stopTimer() {
+            if (timer) {
+                clearInterval(timer);
+                timer = null;
+            }
+        }
+
+        function render(label) {
+            var bar = $(barId);
+            var pct = $(pctId);
+            var textEl = $(textId);
+            var rounded = Math.max(0, Math.min(100, Math.round(value)));
+            if (bar) {
+                bar.style.width = value.toFixed(1) + "%";
+                bar.className = "progress-bar" + (kind && kind !== "idle" ? " " + kind : "");
+            }
+            if (pct) {
+                pct.textContent = rounded + "%";
+                pct.className = "progress-pct" + (kind && kind !== "idle" && kind !== "active" ? " " + kind : "");
+            }
+            if (textEl && label !== undefined && label !== null) {
+                textEl.textContent = String(label);
+            }
+        }
+
+        function startTimer() {
+            stopTimer();
+            lastTick = Date.now();
+            timer = setInterval(function () {
+                if (kind !== "active") {
+                    stopTimer();
+                    return;
+                }
+                var now = Date.now();
+                var dt = Math.max(16, Math.min(1000, now - lastTick));
+                lastTick = now;
+                var cap = Math.max(value, ceiling - 0.3);
+                if (cap > value + 0.02) {
+                    var step = (cap - value) * (1 - Math.exp(-dt / Math.max(1200, tauMs)));
+                    value = Math.min(cap, value + Math.max(0.02, step));
+                    render();
+                }
+            }, 160);
+        }
+
+        return {
+            start: function (initialPct, nextCeiling, label, nextTauMs) {
+                var wrap = $(wrapId);
+                if (wrap) {
+                    wrap.classList.remove("hidden");
+                }
+                kind = "active";
+                value = Math.max(0, Math.min(99, Number(initialPct) || 0));
+                ceiling = Math.max(value, Math.min(99, Number(nextCeiling) || (value + 10)));
+                tauMs = Number(nextTauMs) || 18000;
+                render(label || "");
+                startTimer();
+            },
+            advance: function (minPct, nextCeiling, label, nextTauMs) {
+                var wrap = $(wrapId);
+                if (wrap) {
+                    wrap.classList.remove("hidden");
+                }
+                if (kind !== "active") {
+                    kind = "active";
+                    startTimer();
+                }
+                if (minPct !== undefined && minPct !== null) {
+                    value = Math.max(value, Math.min(99.5, Number(minPct) || 0));
+                }
+                if (nextCeiling !== undefined && nextCeiling !== null) {
+                    ceiling = Math.max(ceiling, Math.min(99.5, Number(nextCeiling) || value));
+                }
+                if (nextTauMs) {
+                    tauMs = Number(nextTauMs);
+                }
+                render(label);
+            },
+            complete: function (label) {
+                stopTimer();
+                kind = "done";
+                value = 100;
+                ceiling = 100;
+                var wrap = $(wrapId);
+                if (wrap) {
+                    wrap.classList.remove("hidden");
+                }
+                render(label || "完成");
+            },
+            stop: function (label) {
+                stopTimer();
+                kind = "stopped";
+                render(label || "已停止");
+            },
+            fail: function (label) {
+                stopTimer();
+                kind = "error";
+                render(label || "失败");
+            },
+            hide: function () {
+                stopTimer();
+                kind = "idle";
+                value = 0;
+                ceiling = 0;
+                var wrap = $(wrapId);
+                if (wrap) {
+                    wrap.classList.add("hidden");
+                }
+            },
+            getValue: function () {
+                return value;
+            }
+        };
+    }
+
+    var proofThinking = createThinkingWriter("thinkingBox", "thinkingText");
+    var scienceThinking = createThinkingWriter("scienceThinkingBox", "scienceThinkingText");
+    var proofProgress = createProgressController({
+        wrapId: "progressWrap",
+        barId: "progressBar",
+        pctId: "progressPct",
+        textId: "progressText"
+    });
+    var scienceProgress = createProgressController({
+        wrapId: "scienceProgressWrap",
+        barId: "scienceProgressBar",
+        pctId: "scienceProgressPct",
+        textId: "scienceProgressLabel"
+    });
+
+    function setProofProgress(percent) {
+        proofProgress.advance(percent, Math.max(percent, 0));
     }
 
     function setProgressText(text) {
@@ -1883,40 +3390,11 @@
     }
 
     function resetThinking() {
-        if ($("thinkingText")) {
-            $("thinkingText").textContent = "";
-        }
-        if ($("thinkingMeta")) {
-            $("thinkingMeta").textContent = "0 字";
-        }
-        if ($("thinkingBox")) {
-            $("thinkingBox").classList.add("hidden");
-            $("thinkingBox").open = false;
-        }
-        if ($("thinkingText")) {
-            $("thinkingText").textContent = "";
-        }
-        state._thinkingLength = 0;
+        proofThinking.reset();
     }
 
     function appendThinking(text) {
-        if (!text) {
-            return;
-        }
-        var box = $("thinkingBox");
-        var pre = $("thinkingText");
-        if (box) {
-            box.classList.remove("hidden");
-        }
-        if (pre) {
-            pre.textContent += text;
-            pre.scrollTop = pre.scrollHeight;
-        }
-        state._thinkingLength = (state._thinkingLength || 0) + String(text).length;
-        var meta = $("thinkingMeta");
-        if (meta) {
-            meta.textContent = state._thinkingLength + " 字";
-        }
+        proofThinking.append(text);
     }
 
     function resetRagRefs() {
@@ -2059,23 +3537,8 @@
             setStatus("当前页面未加载 WPS 接口（请从 WPS 任务窗格打开）。", "error");
             return;
         }
-        var collected = null;
-        try {
-            collected = wps.collectBlocks(scope === "selection" ? "selection" : "full");
-        } catch (error) {
-            setStatus(errorMessage(error), "error");
-            toast(errorMessage(error), "error");
-            return;
-        }
-        var blocks = (collected && collected.blocks) || [];
-        var tables = (collected && collected.tables) || [];
-        if (!blocks.length) {
-            setStatus("未获取到可校对的正文内容。", "error");
-            toast("未获取到正文内容", "error");
-            return;
-        }
-        state.blocks = blocks;
-        state.tables = tables;
+        state.blocks = [];
+        state.tables = [];
         state.items = [];
         state.undoOps = [];
         state.undoSnapshot = null;
@@ -2083,153 +3546,264 @@
         state.filter = "all";
         updateFilterPills();
         updateUndoButton();
-        clearPreviewRanges();
         resetThinking();
         resetRagRefs();
         showWarnings("warnings", []);
-        setProgressText("准备校对…");
-        setProofProgress(2);
-        if ($("progressWrap")) {
-            $("progressWrap").classList.remove("hidden");
-        }
         renderItems();
         updateSummaryAndCounts();
+        setProofBusy(true);
+        proofProgress.start(4, 10, "正在读取文档内容…", 4000);
+        setStatus("正在读取文档内容…", "loading");
 
-        var kbIds = selectedKbIds();
-        var body = {
-            provider_id: providerId,
-            blocks: blocksPayload(blocks),
-            table_list: tables,
-            prompt_preset_id: (($("promptSelect") && $("promptSelect").value) || state.activePromptId || DEFAULT_PROMPT_ID),
-            kb_ids: kbIds,
-            options: {
+        nextPaint(function () {
+            var collected = null;
+            try {
+                clearPreviewRanges();
+                collected = wps.collectBlocks(scope === "selection" ? "selection" : "full");
+            } catch (error) {
+                proofProgress.hide();
+                setProofBusy(false);
+                setStatus(errorMessage(error), "error");
+                toast(errorMessage(error), "error");
+                return;
+            }
+            var blocks = (collected && collected.blocks) || [];
+            var tables = (collected && collected.tables) || [];
+            if (!blocks.length) {
+                proofProgress.hide();
+                setProofBusy(false);
+                setStatus("未获取到可校对的正文内容。", "error");
+                toast("未获取到正文内容", "error");
+                return;
+            }
+            state.blocks = blocks;
+            state.tables = tables;
+
+            var kbIds = selectedKbIds();
+            var proofThinkingMode = ($("thinkingMode") && $("thinkingMode").value) || "default";
+            var enableEvaluator = Boolean($("enableEvaluator") && $("enableEvaluator").checked);
+            var proofOptions = {
                 requirements: selectedRequirements(),
-                thinking_mode: ($("thinkingMode") && $("thinkingMode").value) || "default",
                 reasoning_effort: ($("reasoningEffort") && $("reasoningEffort").value) || "medium",
-                enable_evaluator: Boolean($("enableEvaluator") && $("enableEvaluator").checked),
+                enable_evaluator: enableEvaluator,
                 max_chars: 24000,
                 max_blocks: 400,
                 kb_ids: kbIds
+            };
+            if (proofThinkingMode === "enabled" || proofThinkingMode === "disabled") {
+                proofOptions.thinking_mode = proofThinkingMode;
             }
-        };
+            var body = {
+                provider_id: providerId,
+                blocks: blocksPayload(blocks),
+                table_list: tables,
+                prompt_preset_id: (($("promptSelect") && $("promptSelect").value) || state.activePromptId || DEFAULT_PROMPT_ID),
+                kb_ids: kbIds,
+                options: proofOptions
+            };
 
-        setProofBusy(true);
-        setStatus(
-            "正在校对 " + blocks.length + " 个段落/单元格" +
-                (tables.length ? "（含 " + tables.length + " 个表格）" : "") + "…"
-        );
-        state.scanAbort = new AbortController();
-        var streamError = "";
+            var totalChunks = 1;
+            var currentChunk = 0;
+            var bandStart = 12;
+            var bandEnd = enableEvaluator ? 86 : 94;
 
-        apiStream("/check/stream", body, {
-            status: function (data) {
-                var text = (data && (data.message || data.stage)) || "";
-                if (text) {
-                    setProgressText(text);
-                    setStatus("校对进行中：" + text);
+            function chunkSpan() {
+                return (bandEnd - bandStart) / Math.max(1, totalChunks);
+            }
+
+            function chunkPrefix(idx) {
+                return totalChunks > 1 ? ("[" + (Math.min(idx, totalChunks - 1) + 1) + "/" + totalChunks + "] ") : "";
+            }
+
+            proofProgress.advance(10, 16, "正在连接 AI 校对服务…", 8000);
+            setStatus(
+                "正在校对 " + blocks.length + " 个段落/单元格" +
+                    (tables.length ? "（含 " + tables.length + " 个表格）" : "") + "…",
+                "loading"
+            );
+            state.scanAbort = new AbortController();
+            var streamError = "";
+            var willAutoComment = false;
+
+            apiStream("/check/stream", body, {
+                status: function (data) {
+                    data = data || {};
+                    if (data.stage === "start") {
+                        totalChunks = Math.max(1, Number(data.chunk_total) || 1);
+                        var s0 = chunkSpan();
+                        proofProgress.advance(bandStart, bandStart + s0 * 0.12, "规则预检中…", 6000);
+                        return;
+                    }
+                    var text = data.message || "";
+                    if (text) {
+                        proofProgress.advance(undefined, undefined, text);
+                        setStatus("校对进行中：" + text);
+                    }
+                },
+                rag: function (data) {
+                    data = data || {};
+                    addRagRefs(data.refs || [], data.count);
+                    if (data.count !== undefined) {
+                        var sRag = chunkSpan();
+                        var idxRag = Number(data.chunk_index) || 0;
+                        var baseRag = bandStart + idxRag * sRag;
+                        proofProgress.advance(
+                            baseRag + sRag * 0.08,
+                            baseRag + sRag * 0.22,
+                            chunkPrefix(idxRag) + "知识库命中 " + data.count + " 条参考",
+                            8000
+                        );
+                    }
+                },
+                stream_progress: function (data) {
+                    data = data || {};
+                    if (Number(data.chunk_total) > 0) {
+                        totalChunks = Math.max(1, Number(data.chunk_total));
+                    }
+                    var idx = Math.max(0, Number(data.chunk_index) || 0);
+                    currentChunk = idx;
+                    var span = chunkSpan();
+                    var base = bandStart + idx * span;
+                    var prefix = chunkPrefix(idx);
+                    var phase = String(data.phase || "");
+                    if (phase === "rules_done") {
+                        proofProgress.advance(bandStart + span * 0.06, bandStart + span * 0.18, "规则预检完成，开始 AI 校对…", 12000);
+                    } else if (phase === "chunk_start") {
+                        proofProgress.advance(base + span * 0.06, base + span * 0.55, prefix + "AI 分析中…", 22000);
+                    } else if (phase === "thinking") {
+                        proofProgress.advance(base + span * 0.1, base + span * 0.58, prefix + "AI 深度思考中…", 26000);
+                    } else if (phase === "generating") {
+                        var ratio = Math.max(0, Math.min(1, Number(data.ratio) || 0));
+                        var targetPct = base + span * (0.55 + ratio * 0.41);
+                        proofProgress.advance(targetPct, base + span * 0.98, prefix + "正在生成校对结果…", 10000);
+                    } else if (phase === "evaluating") {
+                        proofProgress.advance(86, 95, "正在二次复核候选修改…", 10000);
+                    }
+                },
+                thinking: function (data) {
+                    data = data || {};
+                    appendThinking(data.text || "");
+                    var idx = data.chunk_index !== undefined ? Math.max(0, Number(data.chunk_index) || 0) : currentChunk;
+                    var span = chunkSpan();
+                    var base = bandStart + idx * span;
+                    proofProgress.advance(base + span * 0.1, base + span * 0.58, chunkPrefix(idx) + "AI 深度思考中…", 26000);
+                },
+                chunk_progress: function (data) {
+                    data = data || {};
+                    var total = Number(data.total || data.chunk_total) || totalChunks;
+                    var current = data.done != null ? Number(data.done) : (Number(data.current) || 0);
+                    if (total > 0) {
+                        totalChunks = Math.max(1, total);
+                        var donePct = bandStart + (Math.min(current, totalChunks) / totalChunks) * (bandEnd - bandStart);
+                        proofProgress.advance(
+                            donePct,
+                            Math.min(bandEnd + 2, donePct + (current < totalChunks ? chunkSpan() * 0.2 : 2)),
+                            totalChunks > 1
+                                ? ("已完成 " + current + " / " + totalChunks + " 块")
+                                : "AI 校对完成，正在整理结果…"
+                        );
+                    }
+                },
+                evaluator: function (data) {
+                    data = data || {};
+                    proofProgress.advance(
+                        95,
+                        97,
+                        "二次复核：保留 " + (data.kept || 0) + " 条，剔除 " + (data.dropped || 0) + " 条",
+                        4000
+                    );
+                },
+                result: function (data) {
+                    data = data || {};
+                    state.scanFinished = true;
+                    state.items = (data.items || []).map(function (item) {
+                        item._selected = !isObjectItem(item) && item.fixable !== false;
+                        return item;
+                    });
+                    state.lastResult = data;
+                    if (data.rag_refs) {
+                        addRagRefs(data.rag_refs, Array.isArray(data.rag_refs) ? data.rag_refs.length : undefined);
+                    }
+                    if (data.reasoning && !proofThinking.hasContent()) {
+                        appendThinking(typeof data.reasoning === "string" ? data.reasoning : JSON.stringify(data.reasoning));
+                    }
+                    proofThinking.flush();
+                    var warnLines = [];
+                    if (data.warnings) {
+                        (Array.isArray(data.warnings) ? data.warnings : [data.warnings]).forEach(function (line) {
+                            if (line) {
+                                warnLines.push(String(line));
+                            }
+                        });
+                    }
+                    if (data.ai_error) {
+                        warnLines.unshift("AI 调用异常：" + data.ai_error);
+                    }
+                    showWarnings("warnings", warnLines);
+                    renderItems();
+                    updateSummaryAndCounts();
+                    willAutoComment = Boolean(state.items.length && $("autoAddComments") && $("autoAddComments").checked);
+                    var objectCount = state.items.filter(isObjectItem).length;
+                    if (willAutoComment) {
+                        proofProgress.advance(97, 99, "正在写入校对批注…", 5000);
+                    } else if (!state.items.length) {
+                        proofProgress.complete("校对完成，未发现问题");
+                        setStatus(
+                            "校对完成，未发现问题。扫描 " + blocks.length + " 块，表格 " + tables.length + " 个。" +
+                                (warnLines.length ? " 见上方提示。" : ""),
+                            warnLines.length ? "warning" : "success"
+                        );
+                    } else {
+                        proofProgress.complete("校对完成：共 " + state.items.length + " 项建议");
+                        setStatus(
+                            "校对完成：共 " + state.items.length + " 项" +
+                                (objectCount ? "（其中 " + objectCount + " 项含对象，仅提示）" : "") +
+                                (warnLines.length ? "；有提示见上方。" : "。"),
+                            warnLines.length ? "warning" : "success"
+                        );
+                    }
+                },
+                error: function (data) {
+                    streamError = (data && (data.error || data.message)) || "校对流返回错误";
+                    proofProgress.fail("校对失败");
+                    setStatus("校对失败：" + streamError, "error");
+                    showWarnings("warnings", [streamError]);
+                    toast("校对失败", "error");
                 }
-            },
-            rag: function (data) {
-                data = data || {};
-                addRagRefs(data.refs || [], data.count);
-                if (data.count !== undefined) {
-                    setProgressText("知识库命中 " + data.count + " 条参考");
-                }
-            },
-            thinking: function (data) {
-                data = data || {};
-                appendThinking(data.text || "");
-            },
-            chunk_progress: function (data) {
-                data = data || {};
-                var total = Number(data.total) || 0;
-                var current = Number(data.current) || 0;
-                if (total > 0) {
-                    var percent = 10 + Math.round((Math.min(current, total) / total) * 75);
-                    setProofProgress(percent);
-                    setProgressText("AI 校对进度：" + current + " / " + total + " 块");
-                }
-            },
-            evaluator: function (data) {
-                data = data || {};
-                setProgressText("二次复核：检查 " + (data.checked || 0) + " 条，保留 " + (data.kept || 0) + " 条，剔除 " + (data.dropped || 0) + " 条");
-            },
-            result: function (data) {
-                data = data || {};
-                state.scanFinished = true;
-                state.items = (data.items || []).map(function (item) {
-                    item._selected = !isObjectItem(item) && item.fixable !== false;
-                    return item;
-                });
-                state.lastResult = data;
-                refreshDocumentInfo();
-                if (data.rag_refs) {
-                    addRagRefs(data.rag_refs, Array.isArray(data.rag_refs) ? data.rag_refs.length : undefined);
-                }
-                if (data.reasoning && !(state._thinkingLength > 0)) {
-                    appendThinking(typeof data.reasoning === "string" ? data.reasoning : JSON.stringify(data.reasoning));
-                }
-                var warnLines = [];
-                if (data.warnings) {
-                    (Array.isArray(data.warnings) ? data.warnings : [data.warnings]).forEach(function (line) {
-                        if (line) {
-                            warnLines.push(String(line));
-                        }
+            }, state.scanAbort.signal).then(function () {
+                if (!streamError && willAutoComment) {
+                    return new Promise(function (resolve) {
+                        nextPaint(function () {
+                            addCommentsForAll(true);
+                            proofProgress.complete("校对完成：共 " + state.items.length + " 项建议");
+                            resolve();
+                        });
                     });
                 }
-                if (data.ai_error) {
-                    warnLines.unshift("AI 调用异常：" + data.ai_error);
-                }
-                showWarnings("warnings", warnLines);
-                setProofProgress(100);
-                renderItems();
-                updateSummaryAndCounts();
-                var objectCount = state.items.filter(isObjectItem).length;
-                if (!state.items.length) {
-                    setProgressText("校对完成，未发现问题");
-                    setStatus(
-                        "校对完成，未发现问题。扫描 " + blocks.length + " 块，表格 " + tables.length + " 个。" +
-                            (warnLines.length ? " 见上方提示。" : ""),
-                        warnLines.length ? "warning" : "success"
+                if (!streamError && state.scanFinished) {
+                    proofProgress.complete(
+                        state.items.length
+                            ? ("校对完成：共 " + state.items.length + " 项建议")
+                            : "校对完成，未发现问题"
                     );
+                }
+                return null;
+            }).catch(function (error) {
+                if (isAbortError(error)) {
+                    proofProgress.stop("已停止");
+                    setStatus("已停止校对。", "warning");
+                    toast("已停止校对", "warning");
                 } else {
-                    setProgressText("校对完成：共 " + state.items.length + " 项建议");
-                    setStatus(
-                        "校对完成：共 " + state.items.length + " 项" +
-                            (objectCount ? "（其中 " + objectCount + " 项含对象，仅提示）" : "") +
-                            (warnLines.length ? "；有提示见上方。" : "。"),
-                        warnLines.length ? "warning" : "success"
-                    );
+                    proofProgress.fail("校对失败");
+                    setStatus("校对失败：" + errorMessage(error), "error");
+                    showWarnings("warnings", [errorMessage(error)]);
+                    toast("校对失败", "error");
                 }
-            },
-            error: function (data) {
-                streamError = (data && (data.error || data.message)) || "校对流返回错误";
-                setStatus("校对失败：" + streamError, "error");
-                showWarnings("warnings", [streamError]);
-                toast("校对失败", "error");
-            }
-        }, state.scanAbort.signal).then(function () {
-            if (!streamError) {
-                setProofProgress(100);
-            }
-            // 校对完成后按开关自动以 WPS 批注呈现（不改动正文）。
-            if (!streamError && state.items.length && $("autoAddComments") && $("autoAddComments").checked) {
-                addCommentsForAll(true);
-            }
-        }).catch(function (error) {
-            if (isAbortError(error)) {
-                setStatus("已停止校对。", "warning");
-                setProgressText("已停止");
-                toast("已停止校对", "warning");
-            } else {
-                setStatus("校对失败：" + errorMessage(error), "error");
-                showWarnings("warnings", [errorMessage(error)]);
-                toast("校对失败", "error");
-            }
-        }).then(function () {
-            state.scanAbort = null;
-            setProofBusy(false);
-            refreshRevisionBadge();
+            }).then(function () {
+                state.scanAbort = null;
+                setProofBusy(false);
+                refreshDocumentInfo();
+            });
         });
     }
 
@@ -2254,39 +3828,62 @@
             }
             return;
         }
-        try {
-            var result = wps.addCommentsForItems(state.blocks, state.items) || {};
-            var added = countOf(result.added);
-            var skipped = countOf(result.skipped);
-            var failed = countOf(result.failed);
-            var summary = "已添加批注 " + added + " 条" +
-                (skipped ? "，跳过 " + skipped + " 条" : "") +
-                (failed ? "，失败 " + failed + " 条" : "");
-            if (auto) {
-                summary = "校对完成并自动以批注呈现：" + summary;
-            }
-            setStatus(summary + "。", failed ? "warning" : "success");
-            toast("已添加批注 " + added + " 条", failed ? "warning" : "success");
-            refreshDocumentInfo();
-            refreshRevisionBadge();
-        } catch (error) {
-            setStatus("添加批注失败：" + errorMessage(error), "warning");
-            if (!auto) {
-                toast("添加批注失败", "error");
+        function run() {
+            state.wpsBusy = true;
+            try {
+                var result = wps.addCommentsForItems(state.blocks, state.items) || {};
+                var added = countOf(result.added);
+                var skipped = countOf(result.skipped);
+                var failed = countOf(result.failed);
+                var summary = "已添加批注 " + added + " 条" +
+                    (skipped ? "，跳过 " + skipped + " 条" : "") +
+                    (failed ? "，失败 " + failed + " 条" : "");
+                if (auto) {
+                    summary = "校对完成并自动以批注呈现：" + summary;
+                }
+                setStatus(summary + "。", failed ? "warning" : "success");
+                toast("已添加批注 " + added + " 条", failed ? "warning" : "success");
+                refreshDocumentInfo();
+            } catch (error) {
+                setStatus("添加批注失败：" + errorMessage(error), "warning");
+                if (!auto) {
+                    toast("添加批注失败", "error");
+                }
+            } finally {
+                state.wpsBusy = false;
             }
         }
+        if (auto) {
+            run();
+            return;
+        }
+        setStatus("正在写入批注…", "loading");
+        nextPaint(run);
     }
 
     function clearProofComments() {
-        try {
-            var result = wps.clearProofComments() || {};
-            setStatus("已清除校对批注 " + (Number(result.deleted) || 0) + " 条。", "success");
-            toast("已清除校对批注", "success");
-            refreshDocumentInfo();
-        } catch (error) {
-            setStatus("清除校对批注失败：" + errorMessage(error), "error");
-            toast("清除校对批注失败", "error");
+        var btn = $("btnClearComments");
+        if (btn) {
+            btn.disabled = true;
         }
+        setStatus("正在清除校对批注…", "loading");
+        nextPaint(function () {
+            state.wpsBusy = true;
+            try {
+                var result = wps.clearProofComments() || {};
+                setStatus("已清除校对批注 " + (Number(result.deleted) || 0) + " 条。", "success");
+                toast("已清除校对批注", "success");
+                refreshDocumentInfo();
+            } catch (error) {
+                setStatus("清除校对批注失败：" + errorMessage(error), "error");
+                toast("清除校对批注失败", "error");
+            } finally {
+                state.wpsBusy = false;
+                if (btn) {
+                    btn.disabled = false;
+                }
+            }
+        });
     }
 
     function preview() {
@@ -2313,7 +3910,29 @@
         setStatus("已清除预览高亮。", "success");
     }
 
-    function applySingleProofItem(item) {
+    function removeItemCardIncremental(item) {
+        var card = item && item._cardEl;
+        if (card && card.parentNode) {
+            card.parentNode.removeChild(card);
+        }
+        if (item) {
+            item._cardEl = null;
+        }
+        if (!state.items.length) {
+            renderItems();
+            return;
+        }
+        if (state.filter !== "all" && state.filter !== "object") {
+            var remainingInFilter = state.items.filter(function (it) { return matchFilter(it, state.filter); });
+            if (!remainingInFilter.length) {
+                state.filter = "all";
+                updateFilterPills();
+                renderItems();
+            }
+        }
+    }
+
+    function applySingleProofItem(item, btnEl) {
         if (!item || isObjectItem(item) || item.fixable === false) {
             setStatus("该条含对象或仅提示，不可自动应用。", "error");
             return;
@@ -2322,49 +3941,63 @@
             setStatus("当前 WPS 接口不支持单条应用。", "error");
             return;
         }
-        var mode = $("modeRevision") && $("modeRevision").checked ? "revision" : "suggest";
-        state.undoSnapshot = { blocks: state.blocks, items: state.items, tables: state.tables };
-        try {
-            clearPreviewRanges();
-            var result = wps.applySingleItem(state.blocks, item, mode) || {};
-            if (!result.applied) {
-                state.undoSnapshot = null;
-                var reason = (result.skipped && result.skipped[0] && result.skipped[0].reason) ||
-                    "所在段落/单元格已失效或原文已变更";
-                setStatus("该条未能写入：" + reason, "error");
-                toast("应用失败", "error");
-                return;
-            }
-            // 与旧版保持一致：撤销只针对最近一次应用，快照与 undoOps 成对更新。
-            state.undoOps = result.undoOps || [];
-            updateUndoButton();
-            // 不整体清空：更新被编辑 block 的文本，并重映射其余项的偏移。
-            var remapped = core.remapAfterApply
-                ? core.remapAfterApply(state.blocks, state.items, item, mode === "revision")
-                : { blocks: state.blocks, items: state.items.filter(function (it) { return it !== item; }) };
-            state.blocks = remapped.blocks;
-            state.items = remapped.items;
-            if (state.filter !== "all" && state.filter !== "object") {
-                var remainingInFilter = state.items.filter(function (it) { return matchFilter(it, state.filter); });
-                if (!remainingInFilter.length) {
-                    state.filter = "all";
-                    updateFilterPills();
-                }
-            }
-            renderItems();
-            updateSummaryAndCounts();
-            refreshRevisionBadge();
-            setStatus(
-                "已" + (mode === "revision" ? "以修订形式" : "直接") + "应用当前条" +
-                    (result.via === "comment_scope" ? "（批注范围）" : "") +
-                    "，剩余 " + state.items.length + " 项可继续处理。",
-                "success"
-            );
-            toast("已应用当前条", "success");
-        } catch (error) {
-            setStatus("应用当前条失败：" + errorMessage(error), "error");
-            toast("应用当前条失败", "error");
+        if (state.wpsBusy) {
+            return;
         }
+        var mode = $("modeRevision") && $("modeRevision").checked ? "revision" : "suggest";
+        state.wpsBusy = true;
+        if (btnEl) {
+            btnEl.disabled = true;
+            setBtn(btnEl, "loader-2", "应用中…", { size: "xs", spin: true });
+        }
+        setStatus("正在应用当前条…", "loading");
+        nextPaint(function () {
+            state.undoSnapshot = { blocks: state.blocks, items: state.items, tables: state.tables };
+            try {
+                clearPreviewRanges();
+                var result = wps.applySingleItem(state.blocks, item, mode) || {};
+                if (!result.applied) {
+                    state.undoSnapshot = null;
+                    if (btnEl) {
+                        btnEl.disabled = false;
+                        setBtn(btnEl, "check", "应用", { size: "xs" });
+                    }
+                    var reason = (result.skipped && result.skipped[0] && result.skipped[0].reason) ||
+                        "所在段落/单元格已失效或原文已变更";
+                    setStatus("该条未能写入：" + reason, "error");
+                    toast("应用失败", "error");
+                    return;
+                }
+                state.undoOps = result.undoOps || [];
+                updateUndoButton();
+                var remapped = core.remapAfterApply
+                    ? core.remapAfterApply(state.blocks, state.items, item, mode === "revision")
+                    : { blocks: state.blocks, items: state.items.filter(function (it) { return it !== item; }) };
+                state.blocks = remapped.blocks;
+                state.items = remapped.items;
+                removeItemCardIncremental(item);
+                updateSummaryAndCounts();
+                if (typeof state._lastRevisionBadgeCount === "number" && mode === "revision") {
+                    updateRevisionBadge(state._lastRevisionBadgeCount + 1);
+                }
+                setStatus(
+                    "已" + (mode === "revision" ? "以修订形式" : "直接") + "应用当前条" +
+                        (result.via === "comment_scope" ? "（批注范围）" : "") +
+                        "，剩余 " + state.items.length + " 项可继续处理。",
+                    "success"
+                );
+                toast("已应用当前条", "success");
+            } catch (error) {
+                if (btnEl) {
+                    btnEl.disabled = false;
+                    setBtn(btnEl, "check", "应用", { size: "xs" });
+                }
+                setStatus("应用当前条失败：" + errorMessage(error), "error");
+                toast("应用当前条失败", "error");
+            } finally {
+                state.wpsBusy = false;
+            }
+        });
     }
 
     function ignoreProofItem(item) {
@@ -2381,9 +4014,8 @@
             state.items.splice(idx, 1);
         }
         item._selected = false;
-        renderItems();
+        removeItemCardIncremental(item);
         updateSummaryAndCounts();
-        refreshDocumentInfo();
         setStatus(
             "已忽略该条" + (removedComment ? "并移除对应批注" : "") + "，剩余 " + state.items.length + " 项。",
             "success"
@@ -2391,7 +4023,7 @@
     }
 
     function applySelected() {
-        if (state.scanning) {
+        if (state.scanning || state.wpsBusy) {
             return;
         }
         if (!state.blocks.length || !state.items.length) {
@@ -2410,35 +4042,49 @@
             return;
         }
         var mode = $("modeRevision") && $("modeRevision").checked ? "revision" : "suggest";
-        state.undoSnapshot = { blocks: state.blocks, items: state.items, tables: state.tables };
-        try {
-            clearPreviewRanges();
-            var result = wps.applyItems(state.blocks, items, mode) || {};
-            state.undoOps = result.undoOps || [];
-            updateUndoButton();
-            state.blocks = [];
-            state.tables = [];
-            state.items = [];
-            state.scanFinished = false;
-            state.filter = "all";
-            updateFilterPills();
-            renderItems();
-            updateSummaryAndCounts();
-            refreshDocumentInfo();
-            refreshRevisionBadge();
-            var skippedCount = countOf(result.skipped);
-            var message =
-                (mode === "revision"
-                    ? "已写入 " + (Number(result.applied) || 0) + " 处修订；可在 WPS“审阅”中接受/拒绝，或使用本面板按钮。"
-                    : "已应用 " + (Number(result.applied) || 0) + " 处修改。建议重新校对以刷新位置。") +
-                (blocked.length ? " 已跳过 " + blocked.length + " 处含对象的修改。" : "") +
-                (skippedCount ? " 另有 " + skippedCount + " 处未写入（原文已变更或定位失败）。" : "");
-            setStatus(message, skippedCount ? "warning" : "success");
-            toast("已应用 " + (Number(result.applied) || 0) + " 处", skippedCount ? "warning" : "success");
-        } catch (error) {
-            setStatus("应用失败：" + errorMessage(error), "error");
-            toast("应用失败", "error");
+        var applyBtn = $("btnApply");
+        state.wpsBusy = true;
+        if (applyBtn) {
+            applyBtn.disabled = true;
+            setBtn(applyBtn, "loader-2", "应用中…", { size: "xs", spin: true });
         }
+        setStatus("正在写入 " + items.length + " 处校对修改…", "loading");
+        nextPaint(function () {
+            state.undoSnapshot = { blocks: state.blocks, items: state.items, tables: state.tables };
+            try {
+                clearPreviewRanges();
+                var result = wps.applyItems(state.blocks, items, mode) || {};
+                state.undoOps = result.undoOps || [];
+                updateUndoButton();
+                state.blocks = [];
+                state.tables = [];
+                state.items = [];
+                state.scanFinished = false;
+                state.filter = "all";
+                updateFilterPills();
+                renderItems();
+                updateSummaryAndCounts();
+                refreshDocumentInfo();
+                var skippedCount = countOf(result.skipped);
+                var message =
+                    (mode === "revision"
+                        ? "已写入 " + (Number(result.applied) || 0) + " 处修订；可在 WPS“审阅”中接受/拒绝，或使用本面板按钮。"
+                        : "已应用 " + (Number(result.applied) || 0) + " 处修改。建议重新校对以刷新位置。") +
+                    (blocked.length ? " 已跳过 " + blocked.length + " 处含对象的修改。" : "") +
+                    (skippedCount ? " 另有 " + skippedCount + " 处未写入（原文已变更或定位失败）。" : "");
+                setStatus(message, skippedCount ? "warning" : "success");
+                toast("已应用 " + (Number(result.applied) || 0) + " 处", skippedCount ? "warning" : "success");
+            } catch (error) {
+                setStatus("应用失败：" + errorMessage(error), "error");
+                toast("应用失败", "error");
+            } finally {
+                state.wpsBusy = false;
+                if (applyBtn) {
+                    setBtn(applyBtn, "check-check", "应用勾选项", { size: "xs" });
+                }
+                updateBatchUI();
+            }
+        });
     }
 
     function updateUndoButton() {
@@ -2449,59 +4095,102 @@
     }
 
     function undoLastApply() {
-        if (!state.undoOps || !state.undoOps.length) {
-            setStatus("没有可撤销的本次应用。", "error");
+        if (!state.undoOps || !state.undoOps.length || state.wpsBusy) {
+            if (!state.wpsBusy) {
+                setStatus("没有可撤销的本次应用。", "error");
+            }
             return;
         }
-        try {
-            var result = wps.undoItems(state.undoOps) || {};
-            state.undoOps = [];
-            updateUndoButton();
-            if (state.undoSnapshot) {
-                state.blocks = state.undoSnapshot.blocks;
-                state.items = state.undoSnapshot.items;
-                state.tables = state.undoSnapshot.tables;
-                state.undoSnapshot = null;
-                state.scanFinished = true;
-                renderItems();
-                updateSummaryAndCounts();
+        state.wpsBusy = true;
+        setStatus("正在撤销上次应用…", "loading");
+        nextPaint(function () {
+            try {
+                var result = wps.undoItems(state.undoOps) || {};
+                state.undoOps = [];
+                updateUndoButton();
+                if (state.undoSnapshot) {
+                    state.blocks = state.undoSnapshot.blocks;
+                    state.items = state.undoSnapshot.items;
+                    state.tables = state.undoSnapshot.tables;
+                    state.undoSnapshot = null;
+                    state.scanFinished = true;
+                    renderItems();
+                    updateSummaryAndCounts();
+                }
+                refreshDocumentInfo();
+                var undoFailed = countOf(result.skipped);
+                setStatus(
+                    "已撤销本次应用的 " + (Number(result.applied) || 0) + " 处修改。" +
+                        (undoFailed ? " 有 " + undoFailed + " 处未能撤销。" : ""),
+                    undoFailed ? "warning" : "success"
+                );
+            } catch (error) {
+                setStatus("撤销失败：" + errorMessage(error), "error");
+                toast("撤销失败", "error");
+            } finally {
+                state.wpsBusy = false;
             }
-            refreshDocumentInfo();
-            refreshRevisionBadge();
-            var undoFailed = countOf(result.skipped);
-            setStatus(
-                "已撤销本次应用的 " + (Number(result.applied) || 0) + " 处修改。" +
-                    (undoFailed ? " 有 " + undoFailed + " 处未能撤销。" : ""),
-                undoFailed ? "warning" : "success"
-            );
-        } catch (error) {
-            setStatus("撤销失败：" + errorMessage(error), "error");
-            toast("撤销失败", "error");
-        }
+        });
     }
 
     function acceptRevisions() {
-        try {
-            wps.acceptAllRevisions();
-            setStatus("已接受文档中的全部修订。", "success");
-            toast("已接受全部修订", "success");
-            refreshDocumentInfo();
-            refreshRevisionBadge();
-        } catch (error) {
-            setStatus("接受修订失败：" + errorMessage(error), "error");
+        if (state.wpsBusy) {
+            return;
         }
+        var btn = $("btnAcceptRevisions");
+        state.wpsBusy = true;
+        if (btn) {
+            btn.disabled = true;
+            setBtn(btn, "loader-2", "处理中…", { size: "xs", spin: true });
+        }
+        setStatus("正在接受文档中的全部修订…", "loading");
+        nextPaint(function () {
+            try {
+                wps.acceptAllRevisions();
+                setStatus("已接受文档中的全部修订。", "success");
+                toast("已接受全部修订", "success");
+                refreshDocumentInfo();
+            } catch (error) {
+                setStatus("接受修订失败：" + errorMessage(error), "error");
+                toast("接受修订失败", "error");
+            } finally {
+                state.wpsBusy = false;
+                if (btn) {
+                    btn.disabled = false;
+                    setBtn(btn, "check-circle", "接受全部修订", { size: "xs" });
+                }
+            }
+        });
     }
 
     function rejectRevisions() {
-        try {
-            wps.rejectAllRevisions();
-            setStatus("已拒绝文档中的全部修订。", "success");
-            toast("已拒绝全部修订", "success");
-            refreshDocumentInfo();
-            refreshRevisionBadge();
-        } catch (error) {
-            setStatus("拒绝修订失败：" + errorMessage(error), "error");
+        if (state.wpsBusy) {
+            return;
         }
+        var btn = $("btnRejectRevisions");
+        state.wpsBusy = true;
+        if (btn) {
+            btn.disabled = true;
+            setBtn(btn, "loader-2", "处理中…", { size: "xs", spin: true });
+        }
+        setStatus("正在拒绝文档中的全部修订…", "loading");
+        nextPaint(function () {
+            try {
+                wps.rejectAllRevisions();
+                setStatus("已拒绝文档中的全部修订。", "success");
+                toast("已拒绝全部修订", "success");
+                refreshDocumentInfo();
+            } catch (error) {
+                setStatus("拒绝修订失败：" + errorMessage(error), "error");
+                toast("拒绝修订失败", "error");
+            } finally {
+                state.wpsBusy = false;
+                if (btn) {
+                    btn.disabled = false;
+                    setBtn(btn, "x-circle", "拒绝全部修订", { size: "xs" });
+                }
+            }
+        });
     }
 
     function toggleSelectAll() {
@@ -2536,23 +4225,73 @@
     // 科学性审校
     // ------------------------------------------------------------------
 
+    function createEmptyScienceState() {
+        return {
+            docType: "academic_paper",
+            comments: [],
+            markdown: "",
+            statsResults: [],
+            searchResults: [],
+            consistencyResults: [],
+            coverage: null,
+            limitations: [],
+            technicalGate: null,
+            summary: null,
+            warnings: [],
+            sourceMode: "",
+            sourceSha256: "",
+            reasoning: "",
+            exportPath: "",
+            revisions: null,
+            finished: false,
+            filter: "all",
+            blocks: []
+        };
+    }
+
+    function readStringPref(key, allowed, fallback) {
+        try {
+            var raw = localStorage.getItem(key);
+            if (raw && allowed.indexOf(raw) !== -1) {
+                return raw;
+            }
+        } catch (error) {
+            // localStorage 不可用时使用默认值。
+        }
+        return fallback;
+    }
+
+    function writeStringPref(key, value) {
+        try {
+            localStorage.setItem(key, value);
+        } catch (error) {
+            // localStorage 不可用时仅本次会话生效。
+        }
+    }
+
+    function readScienceDocTypePref() {
+        return readStringPref(SCIENCE_DOC_TYPE_PREF_KEY, SCIENCE_DOC_TYPES, "academic_paper");
+    }
+
+    function setScienceDocType(value) {
+        var next = SCIENCE_DOC_TYPES.indexOf(value) === -1 ? "academic_paper" : value;
+        state.scienceDocType = next;
+        writeStringPref(SCIENCE_DOC_TYPE_PREF_KEY, next);
+        if (state.science) {
+            state.science.docType = next;
+        }
+        if ($("scienceDocType")) {
+            $("scienceDocType").value = next;
+        }
+        return next;
+    }
+
     function appendScienceThinking(text) {
         if (!text) {
             return;
         }
-        var box = $("scienceThinkingBox");
-        var pre = $("scienceThinkingText");
-        if (box) {
-            box.classList.remove("hidden");
-        }
-        if (pre) {
-            pre.textContent += text;
-            pre.scrollTop = pre.scrollHeight;
-        }
-        state.science._thinkingLength = (state.science._thinkingLength || 0) + String(text).length;
-        if ($("scienceThinkingMeta")) {
-            $("scienceThinkingMeta").textContent = state.science._thinkingLength + " 字";
-        }
+        state.science.reasoning = (state.science.reasoning || "") + String(text);
+        scienceThinking.append(text);
     }
 
     function prettyScienceEntry(entry) {
@@ -2586,12 +4325,15 @@
 
     function renderScienceVerify() {
         var list = $("scienceVerifyList");
+        var box = $("scienceVerifyBox");
         if (!list) {
             return;
         }
         list.innerHTML = "";
-        var stats = state.science.statsResults || [];
-        var search = state.science.searchResults || [];
+        var sc = state.science || {};
+        var stats = sc.statsResults || [];
+        var search = sc.searchResults || [];
+        var consistency = sc.consistencyResults || [];
         var total = 0;
         stats.forEach(function (entry) {
             total += 1;
@@ -2607,19 +4349,227 @@
             row.appendChild(document.createTextNode(prettyScienceEntry(entry)));
             list.appendChild(row);
         });
-        if (!total) {
-            list.appendChild(makeDiv("hint", "暂无复算/检索日志。"));
-        }
+        consistency.forEach(function (entry) {
+            total += 1;
+            var row = makeDiv("verify-entry", "");
+            row.appendChild(makeSpan("verify-kind", "结构一致性"));
+            row.appendChild(document.createTextNode(prettyScienceEntry(entry)));
+            list.appendChild(row);
+        });
         if ($("scienceVerifyMeta")) {
             $("scienceVerifyMeta").textContent = total + " 条";
         }
-        if (total && $("scienceVerifyBox")) {
-            $("scienceVerifyBox").classList.remove("hidden");
+        if (box) {
+            if (total) {
+                box.classList.remove("hidden");
+            } else {
+                box.classList.add("hidden");
+                box.open = false;
+                list.innerHTML = "";
+                if ($("scienceVerifyMeta")) {
+                    $("scienceVerifyMeta").textContent = "0 条";
+                }
+            }
         }
-        var box = $("scienceVerifyBox");
-        if (box && total) {
-            box.classList.remove("hidden");
+    }
+
+    function scienceText(value) {
+        if (value === null || value === undefined) {
+            return "";
         }
+        if (typeof value === "string") {
+            return value;
+        }
+        if (Array.isArray(value)) {
+            return value.map(function (item) {
+                return scienceText(item);
+            }).filter(function (text) {
+                return Boolean(text);
+            }).join("；");
+        }
+        if (typeof value === "object") {
+            return prettyScienceEntry(value);
+        }
+        return String(value);
+    }
+
+    function gateCount(gate, keys) {
+        if (!gate || typeof gate !== "object") {
+            return null;
+        }
+        for (var i = 0; i < keys.length; i += 1) {
+            var raw = gate[keys[i]];
+            if (raw === undefined || raw === null || raw === "") {
+                continue;
+            }
+            var num = Number(raw);
+            if (!isNaN(num)) {
+                return num;
+            }
+        }
+        return null;
+    }
+
+    function gateCountText(gate, keys) {
+        var value = gateCount(gate, keys);
+        return value === null ? "?" : String(value);
+    }
+
+    function renderScienceCoverage() {
+        var box = $("scienceCoverageBox");
+        var content = $("scienceCoverageContent");
+        var meta = $("scienceCoverageMeta");
+        if (!box || !content) {
+            return;
+        }
+        content.innerHTML = "";
+        var sc = state.science || {};
+        var cov = sc.coverage && typeof sc.coverage === "object" ? sc.coverage : null;
+        var limitations = Array.isArray(sc.limitations) ? sc.limitations.filter(Boolean) : [];
+        if (!limitations.length && cov && Array.isArray(cov.limitations)) {
+            limitations = cov.limitations.filter(Boolean);
+        }
+        if (!limitations.length && cov && Array.isArray(cov.unassessed_boundaries)) {
+            limitations = cov.unassessed_boundaries.filter(Boolean);
+        }
+        var gate = sc.technicalGate || (cov && cov.technical_gate) || null;
+        if (!cov && !limitations.length && !gate) {
+            box.classList.add("hidden");
+            box.open = false;
+            if (meta) {
+                meta.textContent = "";
+            }
+            return;
+        }
+        var sha = String(sc.sourceSha256 || sc.source_sha256 || (cov && cov.source_sha256) || "").trim();
+        if (sha) {
+            content.appendChild(makeDiv("coverage-meta-line", "指纹：" + sha.slice(0, 8)));
+        }
+        var scopeValue = cov && cov.assessed_scope !== undefined ? cov.assessed_scope : sc.assessedScope;
+        var scopeText = scienceText(scopeValue).trim();
+        if (scopeText) {
+            content.appendChild(makeDiv("coverage-meta-line", "审校范围：" + scopeText));
+        }
+        if (gate) {
+            var gateLine = "";
+            if (typeof gate === "string") {
+                gateLine = "锚定预检：" + gate;
+            } else if (typeof gate === "object") {
+                gateLine = "锚定预检：精确 " +
+                    gateCountText(gate, ["anchored_exact", "exact", "exact_count", "exactCount", "exact_hits", "exactHits", "precise"]) +
+                    " / 目标 " +
+                    gateCountText(gate, ["anchored_target", "target", "target_count", "targetCount", "target_hits", "targetHits", "targeted"]) +
+                    " / 全局 " +
+                    gateCountText(gate, ["anchored_global", "global", "global_count", "globalCount", "global_hits", "globalHits"]) +
+                    " / 兜底 " +
+                    gateCountText(gate, ["unanchored_fallback", "fallback", "fallback_count", "fallbackCount", "fallbacks", "fallback_hits", "fallbackHits"]);
+                var dedup = gateCount(gate, [
+                    "duplicates_removed", "deduplicated", "deduplicated_count", "deduplicatedCount",
+                    "dedup", "dedupe", "dedupe_count",
+                    "dupes", "duplicates", "removed", "removed_count",
+                    "removedCount", "removed_duplicates"
+                ]);
+                if (dedup !== null && dedup > 0) {
+                    gateLine += "（已去重 " + dedup + " 条）";
+                }
+            }
+            if (gateLine) {
+                content.appendChild(makeDiv("coverage-meta-line", gateLine));
+            }
+        }
+        if (limitations.length) {
+            content.appendChild(makeDiv("coverage-meta-line", "局限说明："));
+            var list = document.createElement("ul");
+            list.className = "coverage-list";
+            limitations.forEach(function (item) {
+                var li = document.createElement("li");
+                li.textContent = scienceText(item);
+                list.appendChild(li);
+            });
+            content.appendChild(list);
+        }
+        if (meta) {
+            meta.textContent = limitations.length + " 项说明";
+        }
+        box.classList.remove("hidden");
+    }
+
+    function scienceCommentCategory(comment) {
+        return String((comment && comment.category) || "未分类").trim() || "未分类";
+    }
+
+    function scienceCommentMatchesFilter(comment, filter) {
+        if (!filter || filter === "all") {
+            return true;
+        }
+        if (filter.indexOf("sev:") === 0) {
+            return String((comment && comment.severity) || "") === filter.slice(4);
+        }
+        if (filter.indexOf("cat:") === 0) {
+            return scienceCommentCategory(comment) === filter.slice(4);
+        }
+        return true;
+    }
+
+    function renderScienceFilterRow() {
+        var row = $("scienceFilterRow");
+        if (!row) {
+            return;
+        }
+        row.innerHTML = "";
+        var sc = state.science || {};
+        var comments = sc.comments || [];
+        if (!comments.length) {
+            sc.filter = "all";
+            row.classList.add("hidden");
+            return;
+        }
+        var sevCounts = { high: 0, medium: 0, low: 0 };
+        comments.forEach(function (comment) {
+            var severity = comment && comment.severity;
+            if (severity && SEVERITY_META[severity]) {
+                sevCounts[severity] += 1;
+            }
+        });
+        var filters = [{ key: "all", label: "全部", count: comments.length }];
+        ["high", "medium", "low"].forEach(function (severity) {
+            if (sevCounts[severity] > 0) {
+                filters.push({
+                    key: "sev:" + severity,
+                    label: SEVERITY_META[severity].label,
+                    count: sevCounts[severity]
+                });
+            }
+        });
+        var active = sc.filter || "all";
+        var activeValid = false;
+        filters.forEach(function (filter) {
+            if (filter.key === active) {
+                activeValid = true;
+            }
+        });
+        if (!activeValid) {
+            sc.filter = "all";
+            active = "all";
+        }
+        filters.forEach(function (filter) {
+            var pill = document.createElement("button");
+            pill.type = "button";
+            pill.className = "pill-btn" + (filter.key === active ? " active" : "");
+            pill.setAttribute("data-science-filter", filter.key);
+            pill.appendChild(document.createTextNode(filter.label + " "));
+            pill.appendChild(makeSpan("count", String(filter.count)));
+            pill.addEventListener("click", function () {
+                sc.filter = filter.key;
+                var siblings = row.querySelectorAll(".pill-btn");
+                for (var i = 0; i < siblings.length; i += 1) {
+                    siblings[i].classList.toggle("active", siblings[i].getAttribute("data-science-filter") === filter.key);
+                }
+                renderScience();
+            });
+            row.appendChild(pill);
+        });
+        row.classList.remove("hidden");
     }
 
     function setScienceStage(text, kind) {
@@ -2627,12 +4577,15 @@
         if (!el) {
             return;
         }
-        el.textContent = text || "";
         el.className = "stage-line" + (kind ? " " + kind : "");
+        renderIconText(el, statusIconFor(kind, "info"), text || "", {
+            size: "xs",
+            spin: kind === "active"
+        });
     }
 
     function scienceGroupRank(category) {
-        var idx = SCIENCE_GROUP_ORDER.indexOf(category);
+        var idx = GENERAL_SCIENCE_GROUP_ORDER.indexOf(category);
         return idx === -1 ? 99 : idx;
     }
 
@@ -2641,23 +4594,34 @@
         if (!el) {
             return;
         }
+        var sc = state.science || {};
+        var comments = sc.comments || [];
         var parts = [];
-        if (state.science.comments.length) {
+        if (comments.length) {
             var categories = {};
-            state.science.comments.forEach(function (c) {
-                var cat = String(c.category || "未分类");
-                categories[cat] = true;
+            comments.forEach(function (c) {
+                categories[scienceCommentCategory(c)] = true;
             });
-            parts.push("共 " + state.science.comments.length + " 条修改意见，涉及 " + Object.keys(categories).length + " 个类别（仅批注，不改动正文）");
+            parts.push("共 " + comments.length + " 条修改意见，涉及 " + Object.keys(categories).length + " 个类别（仅批注，不改动正文）");
+            var severityCounts = { high: 0, medium: 0, low: 0 };
+            comments.forEach(function (c) {
+                var severity = c && c.severity;
+                if (severity && SEVERITY_META[severity]) {
+                    severityCounts[severity] += 1;
+                }
+            });
+            if (severityCounts.high || severityCounts.medium || severityCounts.low) {
+                parts.push("严重 " + severityCounts.high + " / 中等 " + severityCounts.medium + " / 建议 " + severityCounts.low);
+            }
         }
-        if (state.science.sourceMode) {
-            parts.push("提取来源：" + (state.science.sourceMode === "docx_accepted" ? "已保存 docx（接受修订后视图）" : state.science.sourceMode));
+        if (sc.sourceMode) {
+            var sourceText = sc.sourceMode === "live_blocks"
+                ? "当前 WPS 文档文本块"
+                : (sc.sourceMode === "docx_accepted" ? "已保存 docx（接受修订后视图）" : sc.sourceMode);
+            parts.push("提取来源：" + sourceText);
         }
-        if (state.science.skillSource) {
-            parts.push("技能来源：" + state.science.skillSource);
-        }
-        if (state.science.exportPath) {
-            parts.push("已导出：" + state.science.exportPath);
+        if (sc.exportPath) {
+            parts.push("导出路径：" + sc.exportPath);
         }
         el.textContent = parts.join(" · ");
     }
@@ -2669,17 +4633,48 @@
         }
         container.innerHTML = "";
         renderScienceSummary();
-        var comments = state.science.comments || [];
+        var sc = state.science || {};
+        var comments = sc.comments || [];
         if (!comments.length) {
-            if (state.scienceFinished) {
-                container.appendChild(makeDiv("hint", "本次审校未输出修改意见。可查看 WPS 批注或“修改意见”Markdown。"));
+            if (sc.finished) {
+                container.appendChild(makeDiv("hint", "本次审校未输出修改意见。可查看“审校范围与局限说明”或复制 Markdown 报告。"));
             }
+            return;
+        }
+        var filter = sc.filter || "all";
+        if (filter.indexOf("sev:") === 0) {
+            if (!SEVERITY_META[filter.slice(4)]) {
+                filter = "all";
+            }
+        } else if (filter.indexOf("cat:") === 0) {
+            var wantedCat = filter.slice(4);
+            var hasWantedCat = false;
+            comments.forEach(function (comment) {
+                if (scienceCommentCategory(comment) === wantedCat) {
+                    hasWantedCat = true;
+                }
+            });
+            if (!hasWantedCat) {
+                filter = "all";
+            }
+        } else if (filter !== "all") {
+            filter = "all";
+        }
+        if (filter !== sc.filter) {
+            sc.filter = filter;
+            renderScienceFilterRow();
+        }
+        var visible = comments.filter(function (comment) {
+            return scienceCommentMatchesFilter(comment, filter);
+        });
+        if (!visible.length) {
+            container.appendChild(makeDiv("hint", "当前筛选条件下无审校意见。"));
             return;
         }
         var groups = [];
         var map = {};
-        comments.forEach(function (comment) {
-            var cat = String((comment && comment.category) || "未分类").trim() || "未分类";
+        visible.forEach(function (comment) {
+            var cat = scienceCommentCategory(comment);
             if (!map[cat]) {
                 map[cat] = [];
                 groups.push(cat);
@@ -2694,10 +4689,33 @@
         groups.forEach(function (cat, gi) {
             var head = makeDiv("group-head", (CN_NUM[gi] || String(gi + 1)) + "、" + cat);
             container.appendChild(head);
-            map[cat].forEach(function (comment) {
+            var groupComments = map[cat];
+            groupComments = groupComments.map(function (comment, index) {
+                return { comment: comment, index: index };
+            }).sort(function (a, b) {
+                var rankA = a.comment && SEVERITY_META[a.comment.severity] ? SEVERITY_META[a.comment.severity].rank : 99;
+                var rankB = b.comment && SEVERITY_META[b.comment.severity] ? SEVERITY_META[b.comment.severity].rank : 99;
+                return rankA === rankB ? a.index - b.index : rankA - rankB;
+            }).map(function (entry) {
+                return entry.comment;
+            });
+            groupComments.forEach(function (comment) {
                 container.appendChild(renderScienceCard(comment));
             });
         });
+    }
+
+    function markScienceCardWritten(head) {
+        if (!head) {
+            return;
+        }
+        var badges = head.querySelectorAll(".badge");
+        for (var i = 0; i < badges.length; i += 1) {
+            if (badges[i].textContent === "已写入批注") {
+                return;
+            }
+        }
+        head.appendChild(makeSpan("badge", "已写入批注"));
     }
 
     function renderScienceCard(comment) {
@@ -2706,10 +4724,21 @@
         if (comment.category) {
             head.appendChild(makeSpan("badge cat", comment.category));
         }
+        if (comment.severity && SEVERITY_META[comment.severity]) {
+            head.appendChild(makeSpan(
+                "badge " + SEVERITY_META[comment.severity].cls,
+                SEVERITY_META[comment.severity].label
+            ));
+        }
         if (comment.target_id) {
             head.appendChild(makeSpan("target", String(comment.target_id)));
         }
         head.appendChild(makeSpan("spacer", ""));
+        if (comment.anchor_status === "fallback") {
+            var anchorBadge = makeSpan("badge anchor-warn", "未精确定位");
+            anchorBadge.title = "未精确匹配到锚定文本，已回退到附近段落";
+            head.appendChild(anchorBadge);
+        }
         if (comment.id) {
             head.appendChild(makeSpan("badge src", String(comment.id)));
         }
@@ -2722,18 +4751,22 @@
             card.appendChild(makeDiv("anchor", "原文：" + comment.anchor_text));
         }
         card.appendChild(makeDiv("comment-text", comment.comment || comment.text || ""));
+        var evidenceText = scienceText(comment.evidence);
+        if (evidenceText) {
+            card.appendChild(makeDiv("science-evidence", "依据：" + evidenceText));
+        }
 
         var actions = makeDiv("item-actions", "");
         actions.appendChild(makeSpan("spacer", ""));
         var locateBtn = document.createElement("button");
         locateBtn.type = "button";
         locateBtn.className = "mini ghost";
-        locateBtn.textContent = "定位";
+        setBtn(locateBtn, "crosshair", "定位", { size: "xs" });
         locateBtn.addEventListener("click", function () {
             try {
                 var ok = false;
                 if (typeof wps.locateReviewComment === "function") {
-                    ok = Boolean(wps.locateReviewComment(comment, state.scienceBlocks || state.blocks));
+                    ok = Boolean(wps.locateReviewComment(comment, scienceBlocksForAnchor()));
                 }
                 setStatus(ok ? "已定位到意见对应位置。" : "已尽量定位（未精确匹配到锚定文本，已选中附近段落）。", ok ? "success" : "warning");
             } catch (error) {
@@ -2745,18 +4778,24 @@
         var writeBtn = document.createElement("button");
         writeBtn.type = "button";
         writeBtn.className = "mini";
-        writeBtn.textContent = comment._commentAdded ? "已写入" : "写入批注";
+        setBtn(
+            writeBtn,
+            comment._commentAdded ? "check-circle" : "message-square-plus",
+            comment._commentAdded ? "已写入" : "写入批注",
+            { size: "xs" }
+        );
         writeBtn.disabled = Boolean(comment._commentAdded);
         writeBtn.addEventListener("click", function () {
             try {
-                var result = wps.addReviewComments([comment], state.scienceBlocks || state.blocks) || {};
+                var result = wps.addReviewComments([comment], scienceBlocksForAnchor()) || {};
                 var added = countOf(result.added);
                 var failed = countOf(result.failed);
                 var fallbacks = countOf(result.fallbacks);
                 if (added > 0) {
                     comment._commentAdded = true;
-                    writeBtn.textContent = "已写入";
+                    setBtn(writeBtn, "check-circle", "已写入", { size: "xs" });
                     writeBtn.disabled = true;
+                    markScienceCardWritten(head);
                 }
                 setStatus(
                     "批注写入：" + added + " 条成功" +
@@ -2785,9 +4824,8 @@
         if (stop) {
             stop.disabled = !flag;
         }
-        var prog = $("scienceProgressWrap");
-        if (prog) {
-            prog.classList.toggle("hidden", !flag);
+        if ($("scienceDocType")) {
+            $("scienceDocType").disabled = Boolean(flag);
         }
     }
 
@@ -2808,204 +4846,259 @@
             switchTab("settings");
             return;
         }
-        refreshDocumentInfo();
-        var info = state.docInfo || {};
-        var docxPath = info.saved && info.full_name && /\.docx$/i.test(info.full_name) ? info.full_name : "";
-        var collected = null;
-        try {
-            collected = wps.collectBlocks ? wps.collectBlocks("full") : null;
-        } catch (error) {
-            collected = null;
-        }
-        if (collected) {
-            state.blocks = collected.blocks || [];
-            state.tables = collected.tables || [];
-        } else {
-            state.blocks = [];
-            state.tables = [];
-        }
-        if (!docxPath && !state.blocks.length) {
-            setStatus("科学性审校需要已保存的 .docx（优先）或当前 WPS 文档中的文本块；请在 WPS 中打开文档后重试。", "error");
-            toast("未获取到审校内容", "error");
-            return;
-        }
-        state.scienceBlocks = state.blocks.slice();
-        state.science = {
-            comments: [],
-            markdown: "",
-            statsResults: [],
-            searchResults: [],
-            warnings: [],
-            sourceMode: "",
-            skillSource: "",
-            reasoning: "",
-            exportPath: "",
-            _thinkingLength: 0
-        };
+        var runDocType = state.scienceDocType || "academic_paper";
+        state.science = createEmptyScienceState();
+        state.science.docType = runDocType;
         state.scienceFinished = false;
-        // 重置界面
         if ($("scienceResults")) {
             $("scienceResults").innerHTML = "";
         }
-        if ($("scienceThinkingText")) {
-            $("scienceThinkingText").textContent = "";
-        }
-        if ($("scienceThinkingMeta")) {
-            $("scienceThinkingMeta").textContent = "0 字";
-        }
-        if ($("scienceThinkingBox")) {
-            $("scienceThinkingBox").classList.add("hidden");
-            $("scienceThinkingBox").open = false;
-        }
-        if ($("scienceVerifyList")) {
-            $("scienceVerifyList").innerHTML = "";
-        }
-        if ($("scienceVerifyMeta")) {
-            $("scienceVerifyMeta").textContent = "0 条";
-        }
-        if ($("scienceVerifyBox")) {
-            $("scienceVerifyBox").classList.add("hidden");
-            $("scienceVerifyBox").open = false;
-        }
+        scienceThinking.reset();
+        renderScienceVerify();
+        renderScienceCoverage();
+        renderScienceFilterRow();
         if ($("scienceActionBar")) {
             $("scienceActionBar").classList.add("hidden");
         }
         showWarnings("scienceWarnings", []);
-        if ($("scienceSummary")) {
-            $("scienceSummary").textContent = "";
-        }
+        renderScienceSummary();
         setScienceBusy(true);
-        setScienceStage("正在启动科学性审校…", "active");
+        scienceProgress.start(5, 12, "正在准备文档…", 6000);
+        setScienceStage("正在读取当前文档…", "active");
 
-        var payload = {
-            provider_id: providerId,
-            options: {
-                thinking_mode: ($("scienceThinkingMode") && $("scienceThinkingMode").value) || "default",
-                reasoning_effort: ($("scienceReasoningEffort") && $("scienceReasoningEffort").value) || "medium"
+        nextPaint(function () {
+            refreshDocumentInfo();
+            var info = state.docInfo || {};
+            var docxPath = info.saved && info.full_name && /\.docx$/i.test(info.full_name) ? info.full_name : "";
+            var collected = null;
+            try {
+                collected = wps.collectBlocks ? wps.collectBlocks("full") : null;
+            } catch (error) {
+                collected = null;
             }
-        };
-        if (docxPath) {
-            payload.docx_path = docxPath;
-        }
-        if (state.blocks.length) {
-            payload.blocks = blocksPayload(state.blocks);
-            payload.table_list = state.tables;
-        }
-        var skillDir = (state.review && state.review.nursing_skill_dir) || "";
-        if (skillDir) {
-            payload.skill_dir = skillDir;
-        }
-
-        state.scienceAbort = new AbortController();
-        var streamError = "";
-
-        apiStream("/review/nursing/stream", payload, {
-            status: function (data) {
-                data = data || {};
-                var msg = data.message || data.stage || "";
-                if (msg) {
-                    setScienceStage(msg, "active");
-                    setStatus("科学性审校：" + msg);
-                }
-            },
-            extract: function (data) {
-                data = data || {};
-                var mode = data.source_mode || data.sourceMode || "";
-                if (mode) {
-                    state.science.sourceMode = mode;
-                }
-                if (data.revisions !== undefined) {
-                    state.science.revisions = data.revisions;
-                }
-                setScienceStage("文本提取完成" + (mode ? "（" + (mode === "docx_accepted" ? "已保存 docx · 接受修订后视图" : mode) + "）" : "") + "，正在生成核验清单…", "active");
-            },
-            thinking: function (data) {
-                data = data || {};
-                appendScienceThinking(data.text || "");
-            },
-            verify_stats: function (data) {
-                data = data || {};
-                var results = Array.isArray(data.results) ? data.results : (data.results ? [data.results] : []);
-                state.science.statsResults = (state.science.statsResults || []).concat(results);
-                renderScienceVerify();
-                setScienceStage("统计学复算完成：" + (data.count !== undefined ? data.count : results.length) + " 项，正在继续…", "active");
-            },
-            verify_search: function (data) {
-                data = data || {};
-                var results = Array.isArray(data.results) ? data.results : (data.results ? [data.results] : []);
-                var queries = Array.isArray(data.queries) ? data.queries : [];
-                if (queries.length) {
-                    results = results.concat(["检索词：" + queries.join("、")]);
-                }
-                state.science.searchResults = (state.science.searchResults || []).concat(results);
-                renderScienceVerify();
-                setScienceStage("全文检索完成：" + results.length + " 条记录，正在汇总结论…", "active");
-            },
-            result: function (data) {
-                data = data || {};
-                state.scienceFinished = true;
-                state.science.comments = (Array.isArray(data.comments) ? data.comments : []).map(function (comment) {
-                    return comment || {};
-                });
-                state.science.markdown = data.markdown || "";
-                if (Array.isArray(data.stats_results)) {
-                    state.science.statsResults = data.stats_results;
-                }
-                if (Array.isArray(data.search_results)) {
-                    state.science.searchResults = data.search_results;
-                }
-                state.science.warnings = Array.isArray(data.warnings)
-                    ? data.warnings
-                    : (data.warnings ? [String(data.warnings)] : []);
-                state.science.sourceMode = data.source_mode || state.science.sourceMode;
-                state.science.skillSource = data.skill_source || "";
-                state.science.revisions = data.revisions;
-                if (data.reasoning && !(state.science._thinkingLength > 0)) {
-                    appendScienceThinking(typeof data.reasoning === "string" ? data.reasoning : safeJson(data.reasoning));
-                }
-                renderScienceVerify();
-                renderScience();
-                showWarnings("scienceWarnings", state.science.warnings);
-                if ($("scienceActionBar")) {
-                    $("scienceActionBar").classList.remove("hidden");
-                }
-                setScienceStage(
-                    "审校完成：共 " + state.science.comments.length + " 条修改意见（仅批注，不改动正文）。",
-                    "success"
-                );
-                setStatus(
-                    "科学性审校完成：共 " + state.science.comments.length + " 条意见" +
-                        (state.science.warnings.length ? "，另有 " + state.science.warnings.length + " 条提示。" : "。"),
-                    state.science.warnings.length ? "warning" : "success"
-                );
-                toast("科学性审校完成：共 " + state.science.comments.length + " 条意见", "success");
-            },
-            error: function (data) {
-                streamError = (data && (data.error || data.message)) || "审校流返回错误";
-                setScienceStage("审校失败：" + streamError, "error");
-                setStatus("科学性审校失败：" + streamError, "error");
-                showWarnings("scienceWarnings", [streamError]);
-                toast("科学性审校失败", "error");
-            }
-        }, state.scienceAbort.signal).then(function () {
-            if (!streamError && !state.scienceFinished) {
-                setScienceStage("审校流已结束，但未收到最终结果；请查看服务日志。", "warning");
-            }
-        }).catch(function (error) {
-            if (isAbortError(error)) {
-                setScienceStage("已停止审校。", "warning");
-                setStatus("已停止科学性审校。", "warning");
-                toast("已停止科学性审校", "warning");
+            if (collected) {
+                state.blocks = collected.blocks || [];
+                state.tables = collected.tables || [];
             } else {
-                setScienceStage("审校失败：" + errorMessage(error), "error");
-                setStatus("科学性审校失败：" + errorMessage(error), "error");
-                showWarnings("scienceWarnings", [errorMessage(error)]);
-                toast("科学性审校失败", "error");
+                state.blocks = [];
+                state.tables = [];
             }
-        }).then(function () {
-            state.scienceAbort = null;
-            setScienceBusy(false);
-            refreshRevisionBadge();
+            if (!docxPath && !state.blocks.length) {
+                scienceProgress.hide();
+                setScienceBusy(false);
+                setScienceStage("未获取到可审校内容。", "error");
+                setStatus("科学性审校需要已保存的 .docx（优先）或当前 WPS 文档中的文本块；请在 WPS 中打开文档后重试。", "error");
+                toast("未获取到审校内容", "error");
+                return;
+            }
+            state.science.blocks = state.blocks.slice();
+            state.scienceBlocks = state.science.blocks;
+            scienceProgress.advance(10, 18, "正在启动科学性审校…", 8000);
+            setScienceStage("正在启动科学性审校…", "active");
+
+            var scienceThinkingMode = ($("scienceThinkingMode") && $("scienceThinkingMode").value) || "default";
+            var scienceOptions = {
+                reasoning_effort: ($("scienceReasoningEffort") && $("scienceReasoningEffort").value) || "medium"
+            };
+            if (scienceThinkingMode === "enabled" || scienceThinkingMode === "disabled") {
+                scienceOptions.thinking_mode = scienceThinkingMode;
+            }
+            var payload = {
+                provider_id: providerId,
+                options: scienceOptions
+            };
+            if (docxPath) {
+                payload.docx_path = docxPath;
+            }
+            if (state.blocks.length) {
+                payload.blocks = blocksPayload(state.blocks);
+                payload.table_list = state.tables;
+            }
+            var endpoint = "/review/general/stream";
+            payload.mode = "general";
+            payload.doc_type = runDocType;
+            payload.options.doc_type = runDocType;
+
+            state.scienceAbort = new AbortController();
+            var streamError = "";
+
+            apiStream(endpoint, payload, {
+                status: function (data) {
+                    data = data || {};
+                    var stage = String(data.stage || "");
+                    var msg = data.message || stage || "";
+                    if (stage === "stage1") {
+                        scienceProgress.advance(16, 46, "阶段 1/3：模型审读全文", 30000);
+                    } else if (stage === "verify") {
+                        scienceProgress.advance(48, 60, "阶段 2/3：确定性统计复算与检索", 8000);
+                    } else if (stage === "stage3") {
+                        scienceProgress.advance(62, 95, "阶段 3/3：生成修改意见与批注", 32000);
+                    }
+                    if (msg) {
+                        setScienceStage(msg, "active");
+                        setStatus("科学性审校：" + msg);
+                    }
+                },
+                extract: function (data) {
+                    data = data || {};
+                    var mode = data.source_mode || data.sourceMode || "";
+                    if (mode) {
+                        state.science.sourceMode = mode;
+                    }
+                    if (data.revisions !== undefined) {
+                        state.science.revisions = data.revisions;
+                    }
+                    if (data.source_sha256) {
+                        state.science.sourceSha256 = data.source_sha256;
+                    }
+                    if (data.coverage) {
+                        state.science.coverage = data.coverage;
+                        renderScienceCoverage();
+                    }
+                    scienceProgress.advance(14, 44, "阶段 1/3：文本提取完成，正在审读全文", 30000);
+                    setScienceStage("文本提取完成" + (mode ? "（" + (mode === "docx_accepted" ? "已保存 docx · 接受修订后视图" : mode) + "）" : "") + "，正在生成核验清单…", "active");
+                },
+                thinking: function (data) {
+                    data = data || {};
+                    appendScienceThinking(data.text || "");
+                },
+                verify_stats: function (data) {
+                    data = data || {};
+                    var results = Array.isArray(data.results) ? data.results : (data.results ? [data.results] : []);
+                    state.science.statsResults = (state.science.statsResults || []).concat(results);
+                    renderScienceVerify();
+                    scienceProgress.advance(54, 60, "统计学复算完成", 6000);
+                    setScienceStage("统计学复算完成：" + (data.count !== undefined ? data.count : results.length) + " 项，正在继续…", "active");
+                },
+                verify_search: function (data) {
+                    data = data || {};
+                    var results = Array.isArray(data.results) ? data.results : (data.results ? [data.results] : []);
+                    var queries = Array.isArray(data.queries) ? data.queries : [];
+                    if (queries.length) {
+                        results = results.concat(["检索词：" + queries.join("、")]);
+                    }
+                    state.science.searchResults = (state.science.searchResults || []).concat(results);
+                    renderScienceVerify();
+                    scienceProgress.advance(60, 66, "全文检索完成，准备汇总…", 6000);
+                    setScienceStage("全文检索完成：" + results.length + " 条记录，正在汇总结论…", "active");
+                },
+                verify_consistency: function (data) {
+                    data = data || {};
+                    state.science.consistencyResults = Array.isArray(data.results) ? data.results : [];
+                    if (data.coverage) {
+                        state.science.coverage = data.coverage;
+                    }
+                    renderScienceVerify();
+                    renderScienceCoverage();
+                    scienceProgress.advance(60, 66, "正在核验文档结构一致性…", 9000);
+                    setScienceStage("正在核验文档结构一致性…", "active");
+                },
+                result: function (data) {
+                    data = data || {};
+                    state.science.finished = true;
+                    state.scienceFinished = true;
+                    state.science.comments = (Array.isArray(data.comments) ? data.comments : []).map(function (comment) {
+                        return comment || {};
+                    });
+                    state.science.markdown = data.markdown || "";
+                    if (Array.isArray(data.stats_results)) {
+                        state.science.statsResults = data.stats_results;
+                    }
+                    if (Array.isArray(data.search_results)) {
+                        state.science.searchResults = data.search_results;
+                    }
+                    if (Array.isArray(data.consistency_results)) {
+                        state.science.consistencyResults = data.consistency_results;
+                    }
+                    if (data.coverage !== undefined && data.coverage !== null) {
+                        state.science.coverage = data.coverage;
+                    }
+                    if (data.limitations !== undefined && data.limitations !== null) {
+                        state.science.limitations = Array.isArray(data.limitations)
+                            ? data.limitations
+                            : [data.limitations];
+                    }
+                    if (data.technical_gate !== undefined && data.technical_gate !== null) {
+                        state.science.technicalGate = data.technical_gate;
+                    }
+                    if (data.summary !== undefined) {
+                        state.science.summary = data.summary;
+                    }
+                    state.science.warnings = Array.isArray(data.warnings)
+                        ? data.warnings
+                        : (data.warnings ? [String(data.warnings)] : []);
+                    state.science.sourceMode = data.source_mode || state.science.sourceMode;
+                    if (data.source_sha256) {
+                        state.science.sourceSha256 = data.source_sha256;
+                    }
+                    state.science.revisions = data.revisions;
+                    if (data.reasoning !== undefined && data.reasoning !== null && data.reasoning !== "") {
+                        var reasoningText = typeof data.reasoning === "string" ? data.reasoning : safeJson(data.reasoning);
+                        state.science.reasoning = reasoningText;
+                        if (!scienceThinking.hasContent()) {
+                            scienceThinking.append(reasoningText);
+                        }
+                    }
+                    scienceThinking.flush();
+                    renderScienceVerify();
+                    renderScienceCoverage();
+                    renderScienceFilterRow();
+                    renderScienceSummary();
+                    renderScience();
+                    showWarnings("scienceWarnings", state.science.warnings);
+                    if ($("scienceActionBar")) {
+                        $("scienceActionBar").classList.remove("hidden");
+                    }
+                    scienceProgress.complete("审校完成：共 " + state.science.comments.length + " 条修改意见");
+                    setScienceStage(
+                        "审校完成：共 " + state.science.comments.length + " 条修改意见（仅批注，不改动正文）。",
+                        "success"
+                    );
+                    setStatus(
+                        "科学性审校完成：共 " + state.science.comments.length + " 条意见" +
+                            (state.science.warnings.length ? "，另有 " + state.science.warnings.length + " 条提示。" : "。"),
+                        state.science.warnings.length ? "warning" : "success"
+                    );
+                    toast("科学性审校完成：共 " + state.science.comments.length + " 条意见", "success");
+                },
+                error: function (data) {
+                    streamError = (data && (data.error || data.message)) || "审校流返回错误";
+                    scienceProgress.fail("审校失败");
+                    setScienceStage("审校失败：" + streamError, "error");
+                    setStatus("科学性审校失败：" + streamError, "error");
+                    showWarnings("scienceWarnings", [streamError]);
+                    toast("科学性审校失败", "error");
+                },
+                onError: function (handlerError, name) {
+                    try {
+                        console.error("[zhproof] 审校流事件处理失败：" + name, handlerError);
+                    } catch (error) {
+                        // 忽略日志输出失败。
+                    }
+                }
+            }, state.scienceAbort.signal).then(function () {
+                if (!streamError && !state.scienceFinished) {
+                    scienceProgress.stop("审校未完成");
+                    setScienceStage("审校流已结束，但未收到最终结果；请查看服务日志。", "warning");
+                }
+            }).catch(function (error) {
+                if (isAbortError(error)) {
+                    scienceProgress.stop("已停止");
+                    setScienceStage("已停止审校。", "warning");
+                    setStatus("已停止科学性审校。", "warning");
+                    toast("已停止科学性审校", "warning");
+                } else {
+                    scienceProgress.fail("审校失败");
+                    setScienceStage("审校失败：" + errorMessage(error), "error");
+                    setStatus("科学性审校失败：" + errorMessage(error), "error");
+                    showWarnings("scienceWarnings", [errorMessage(error)]);
+                    toast("科学性审校失败", "error");
+                }
+            }).then(function () {
+                state.scienceAbort = null;
+                setScienceBusy(false);
+                refreshRevisionBadge();
+            });
         });
     }
 
@@ -3020,23 +5113,42 @@
     }
 
     function scienceBlocksForAnchor() {
+        var sc = state.science || {};
+        if (sc.blocks && sc.blocks.length) {
+            return sc.blocks;
+        }
         return state.scienceBlocks || state.blocks || [];
     }
 
     function writeAllScienceComments() {
-        if (!state.science.comments.length) {
+        var comments = state.science.comments || [];
+        if (!comments.length) {
             setStatus("没有可写入的修改意见，请先完成科学性审校。", "error");
             return;
         }
+        var pending = comments.filter(function (comment) {
+            return !comment._commentAdded;
+        });
+        if (!pending.length) {
+            setStatus("当前审校意见均已写入批注。", "success");
+            return;
+        }
         try {
-            var result = wps.addReviewComments(state.science.comments, scienceBlocksForAnchor()) || {};
-            var added = countOf(result.added);
-            var failed = countOf(result.failed);
-            var fallbacks = countOf(result.fallbacks);
-            if (added > 0 && !failed) {
-                state.science.comments.forEach(function (comment) {
+            var blocks = scienceBlocksForAnchor();
+            var added = 0;
+            var failed = 0;
+            var fallbacks = 0;
+            pending.forEach(function (comment) {
+                var result = wps.addReviewComments([comment], blocks) || {};
+                var oneAdded = countOf(result.added);
+                added += oneAdded;
+                failed += countOf(result.failed);
+                fallbacks += countOf(result.fallbacks);
+                if (oneAdded > 0) {
                     comment._commentAdded = true;
-                });
+                }
+            });
+            if (added > 0) {
                 renderScience();
             }
             setStatus(
@@ -3071,7 +5183,7 @@
             return;
         }
         setStatus("正在导出 _批注版.docx…");
-        apiRequest("/review/nursing/export-comments", {
+        apiRequest("/review/export-comments", {
             method: "POST",
             body: {
                 docx_path: info.full_name,
@@ -3214,10 +5326,25 @@
             })(filterPills[f]);
         }
 
+        // 展开深度思考折叠面板时一次性刷新缓存内容。
+        on("thinkingBox", "toggle", function () {
+            if ($("thinkingBox") && $("thinkingBox").open) {
+                proofThinking.flush();
+            }
+        });
+        on("scienceThinkingBox", "toggle", function () {
+            if ($("scienceThinkingBox") && $("scienceThinkingBox").open) {
+                scienceThinking.flush();
+            }
+        });
+
         // 科学性审校
         on("btnScienceRefreshDoc", "click", function () {
             refreshDocumentInfo();
             toast("文档信息已刷新", "success");
+        });
+        on("scienceDocType", "change", function () {
+            setScienceDocType($("scienceDocType").value);
         });
         on("btnScienceStart", "click", startScience);
         on("btnScienceStop", "click", stopScience);
@@ -3249,6 +5376,8 @@
         on("btnConnect", "click", function () {
             connectService().catch(function () {});
         });
+        on("btnNewProvider", "click", startNewProviderDraft);
+        on("btnDeleteProvider", "click", deleteCurrentProvider);
         on("btnReloadProviders", "click", function () {
             loadProviders().then(function () {
                 toast("供应商列表已刷新", "success");
@@ -3257,22 +5386,111 @@
             });
         });
         on("providerSelect", "change", function () {
-            fillProviderForm(selectedProvider());
+            var val = $("providerSelect").value;
+            if (val === "__new__") {
+                startNewProviderDraft();
+                return;
+            }
+            var found = findSavedProvider(val);
+            if (found) {
+                selectSavedProvider(found);
+            }
+        });
+        var modeTabs = document.querySelectorAll("#providerModeTabs .seg-tab");
+        for (var mt = 0; mt < modeTabs.length; mt += 1) {
+            (function (btn) {
+                btn.addEventListener("click", function () {
+                    switchProviderMode(btn.getAttribute("data-provider-mode"));
+                });
+            })(modeTabs[mt]);
+        }
+        on("providerPresetSelect", "change", function () {
+            applyPresetSelection($("providerPresetSelect").value);
+        });
+        on("provPresetBaseUrl", "input", function () {
+            if ($("provBaseUrl")) {
+                $("provBaseUrl").value = $("provPresetBaseUrl").value;
+            }
+            if ($("provAdvBaseUrl")) {
+                $("provAdvBaseUrl").value = $("provPresetBaseUrl").value;
+            }
+            syncProviderJsonFromForm();
+        });
+        on("provAdvBaseUrl", "input", function () {
+            if ($("provBaseUrl")) {
+                $("provBaseUrl").value = $("provAdvBaseUrl").value;
+            }
+            if ($("provPresetBaseUrl")) {
+                $("provPresetBaseUrl").value = $("provAdvBaseUrl").value;
+            }
+            syncProviderJsonFromForm();
+        });
+        on("provBaseUrl", "input", function () {
+            if ($("provAdvBaseUrl")) {
+                $("provAdvBaseUrl").value = $("provBaseUrl").value;
+            }
+            if ($("provPresetBaseUrl")) {
+                $("provPresetBaseUrl").value = $("provBaseUrl").value;
+            }
+            syncProviderJsonFromForm();
         });
         var quickIds = [
-            "provBaseUrl", "provModel", "provApiKey", "provApiKeyEnv",
-            "provThinkingMode", "provReasoningEffort", "provThinkingDialect", "provTimeout"
+            "provId", "provType", "provDisplayName", "provChatPath", "provModelsPath",
+            "provModel", "provApiKey", "provApiKeyEnv",
+            "provAcpCommand", "provAcpArgs", "provAcpCwd",
+            "provThinkingMode", "provReasoningEffort", "provThinkingDialect", "provTimeout", "provMaxTokens"
         ];
         quickIds.forEach(function (id) {
             on(id, "input", syncProviderJsonFromForm);
             on(id, "change", syncProviderJsonFromForm);
         });
+        on("provType", "change", updateProviderModeUI);
+        on("provModel", "input", renderProviderModels);
         on("providerJson", "input", syncProviderFormFromJson);
+        on("btnToggleProvKey", "click", function () {
+            togglePasswordInput("provApiKey", "btnToggleProvKey");
+        });
+        on("btnToggleEmbKey", "click", function () {
+            togglePasswordInput("embApiKey", "btnToggleEmbKey");
+        });
+        on("btnFetchModels", "click", fetchAvailableModels);
+        on("modelSearchInput", "input", renderModelPicker);
+        on("btnModelSelectVisible", "click", function () {
+            filteredFetchedModels().forEach(function (item) {
+                if (item && item.id) {
+                    state.fetchedSelection[item.id] = true;
+                }
+            });
+            renderModelPicker();
+        });
+        on("btnModelClearSelect", "click", function () {
+            state.fetchedSelection = {};
+            renderModelPicker();
+        });
+        on("btnModelPickerClose", "click", function () {
+            if ($("modelPickerDrawer")) {
+                $("modelPickerDrawer").classList.add("hidden");
+            }
+        });
+        on("btnImportModels", "click", importSelectedModels);
+        on("btnAddModelToggle", "click", function () {
+            var row = $("addModelRow");
+            openAddModelRow(Boolean(row && row.classList.contains("hidden")));
+        });
+        on("btnAddModelConfirm", "click", addManualModel);
+        on("btnAddModelCancel", "click", function () { openAddModelRow(false); });
+        on("newModelInput", "keydown", function (ev) {
+            if (ev.key === "Enter") {
+                ev.preventDefault();
+                addManualModel();
+            } else if (ev.key === "Escape") {
+                openAddModelRow(false);
+            }
+        });
         on("btnSaveProvider", "click", saveProvider);
         on("btnTestProvider", "click", testProvider);
         on("btnSaveEmbedding", "click", saveEmbedding);
         on("btnTestEmbedding", "click", testEmbedding);
-        on("btnSaveReviewConfig", "click", saveReviewConfig);
     }
 
     // ------------------------------------------------------------------
@@ -3280,7 +5498,7 @@
     // ------------------------------------------------------------------
 
     function pollPendingCommand() {
-        if (!state.connected) {
+        if (!state.connected || document.hidden || state.scanning || state.scienceBusy || state.wpsBusy) {
             return;
         }
         var pending = "";
@@ -3302,17 +5520,27 @@
     }
 
     function init() {
+        if (typeof icons.hydrate === "function") {
+            icons.hydrate(document);
+        }
         loadSettings();
         bindEvents();
+        if ($("scienceDocType")) {
+            $("scienceDocType").value = state.scienceDocType;
+        }
+        setScienceStage("就绪");
+        updateProviderModeUI();
+        renderProviderKeyHint();
+        renderProviderModels();
         var initial = (location.hash || "").replace(/^#/, "");
         switchTab(initial || "proof");
         connectService().catch(function () {});
-        setInterval(pollPendingCommand, 700);
+        setInterval(pollPendingCommand, 800);
         setInterval(function () {
-            if (!document.hidden) {
+            if (!document.hidden && !state.scanning && !state.scienceBusy && !state.wpsBusy) {
                 refreshRevisionBadge();
             }
-        }, 3500);
+        }, 10000);
     }
 
     if (document.readyState === "loading") {

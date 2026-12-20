@@ -13,6 +13,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from urllib.parse import urlparse
 from collections import deque
 from dataclasses import dataclass, field
 from typing import Any, Callable
@@ -31,6 +32,17 @@ BLOCK_TAG_RE = re.compile(r"<p(\d+)>(.*?)</p\1>", re.S)
 
 class ProviderError(Exception):
     """Provider 调用失败。"""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: str = "",
+        status_code: int | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.code = str(code or "")
+        self.status_code = status_code
 
 
 _HTTPX_TRUST_ENV: bool | None = None
@@ -53,9 +65,15 @@ def _make_httpx_client(timeout: float) -> Any:
     return client
 
 
+_ENV_REF_RE = re.compile(r"^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$")
+
+
 def _resolve_api_key(config: dict[str, Any]) -> str:
     key = str(config.get("api_key") or "").strip()
     if key:
+        match = _ENV_REF_RE.match(key)
+        if match:
+            return os.environ.get(match.group(1), "")
         return key
     env_name = str(config.get("api_key_env") or "").strip()
     if env_name:
@@ -70,6 +88,7 @@ class CompletionResult:
     content: str
     reasoning: str = ""
     usage: dict[str, Any] = field(default_factory=dict)
+    finish_reason: str = ""
 
 
 class ThinkTagSplitter:
@@ -320,6 +339,12 @@ class BaseProvider:
             on_content(result.content)
         return result
 
+    def list_models(self) -> dict[str, Any]:
+        raise ProviderError(
+            "当前供应商类型不支持远程获取模型列表，请手动填写模型名称。",
+            code="unsupported_provider",
+        )
+
     def test(self) -> str:
         return self.complete([{"role": "user", "content": "请只回复两个字母：OK"}])[:500]
 
@@ -358,6 +383,18 @@ class MockProvider(BaseProvider):
         pieces.append(content[last:])
         return "".join(pieces)
 
+    def list_models(self) -> dict[str, Any]:
+        return {
+            "endpoint": "local://mock",
+            "models": [
+                {
+                    "id": "zhproof-mock",
+                    "owned_by": "zhproof",
+                    "display_name": "本地规则引擎（离线演示）",
+                }
+            ],
+        }
+
     def test(self) -> str:
         return "OK（本地 Mock）"
 
@@ -372,7 +409,7 @@ class _HttpStatusError(Exception):
 
 
 def _strip_unsupported_params(payload: dict[str, Any], detail: str) -> dict[str, Any] | None:
-    """HTTP 400 响应体提到不支持的思考/温度参数时，返回去掉这些参数的新 payload。"""
+    """HTTP 400 响应体提到不支持的思考/温度/长度参数时，返回去掉这些参数的新 payload。"""
     text = str(detail or "").lower()
     keys: list[str] = []
     if "temperature" in text:
@@ -385,6 +422,10 @@ def _strip_unsupported_params(payload: dict[str, Any], detail: str) -> dict[str,
         keys.append("reasoning_effort")
     if "reasoning" in text:
         keys.append("reasoning")
+    if "max_tokens" in text:
+        keys.append("max_tokens")
+    if "max_completion_tokens" in text:
+        keys.append("max_completion_tokens")
     stripped = copy.deepcopy(payload)
     removed = False
     for key in keys:
@@ -392,6 +433,68 @@ def _strip_unsupported_params(payload: dict[str, Any], detail: str) -> dict[str,
             del stripped[key]
             removed = True
     return stripped if removed else None
+
+
+def _extract_error_message(error_obj: Any) -> str:
+    if isinstance(error_obj, dict):
+        message = error_obj.get("message") or error_obj.get("error") or ""
+        if message:
+            return str(message)
+        return json.dumps(error_obj, ensure_ascii=False)[:300]
+    return str(error_obj)[:300]
+
+
+def _format_empty_content_error(
+    *,
+    finish_reason: str = "",
+    reasoning: str = "",
+    usage: dict[str, Any] | None = None,
+    max_tokens: Any = None,
+) -> str:
+    usage_dict = usage if isinstance(usage, dict) else {}
+    completion_tokens = usage_dict.get("completion_tokens")
+    details = usage_dict.get("completion_tokens_details")
+    reasoning_tokens = (
+        details.get("reasoning_tokens")
+        if isinstance(details, dict)
+        else None
+    )
+    if reasoning_tokens is None:
+        reasoning_tokens = usage_dict.get("completion_thinking_tokens")
+
+    stats_parts: list[str] = []
+    if finish_reason:
+        stats_parts.append(f"finish_reason={finish_reason}")
+    if max_tokens is not None and not isinstance(max_tokens, bool):
+        try:
+            mt_int = int(max_tokens)
+            if mt_int > 0:
+                stats_parts.append(f"max_tokens={mt_int}")
+        except (TypeError, ValueError):
+            pass
+    if reasoning:
+        stats_parts.append(f"思考 {len(reasoning)} 字")
+    if completion_tokens is not None:
+        stats_parts.append(f"completion_tokens={completion_tokens}")
+    if reasoning_tokens is not None:
+        stats_parts.append(f"reasoning_tokens={reasoning_tokens}")
+
+    if finish_reason == "length":
+        meta = "，".join(stats_parts)
+        return (
+            f"模型返回了空内容：思考或输出触及长度上限（{meta}）。"
+            "请在「设置 → AI 供应商」中将 Max Tokens 留空（不限制）或调大，"
+            "也可调低 Effort 或关闭 DeepThink。"
+        )
+    if reasoning:
+        meta = "，".join(stats_parts)
+        return (
+            f"模型返回了空内容：仅返回了思考过程而无最终正文（{meta}）。"
+            "请重试，或检查 Max Tokens 与 DeepThink 设置。"
+        )
+    if finish_reason:
+        return f"模型返回了空内容（finish_reason={finish_reason}）"
+    return "模型返回了空内容"
 
 
 def _text_from_field(value: Any) -> str:
@@ -447,6 +550,210 @@ class OpenAICompatibleProvider(BaseProvider):
         )
         return url, model
 
+    def _models_urls(self) -> list[str]:
+        base_url = str(self.config.get("base_url") or "").strip()
+        parsed = urlparse(base_url)
+        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+            raise ProviderError(
+                "配置错误：请填写有效的 Base URL（需以 http:// 或 https:// 开头）。",
+                code="invalid_config",
+            )
+        models_path = str(self.config.get("models_path") or "/models").strip() or "/models"
+        if models_path.startswith(("http://", "https://")):
+            return [models_path]
+        primary = base_url.rstrip("/") + "/" + models_path.lstrip("/")
+        urls = [primary]
+        if (
+            models_path.lstrip("/") == "models"
+            and not base_url.rstrip("/").endswith("/v1")
+        ):
+            fallback = base_url.rstrip("/") + "/v1/models"
+            if fallback not in urls:
+                urls.append(fallback)
+        return urls
+
+    @staticmethod
+    def _format_http_detail(detail: str) -> str:
+        text = str(detail or "").strip()
+        if not text:
+            return ""
+        try:
+            parsed = json.loads(text)
+            if isinstance(parsed, dict):
+                if "error" in parsed:
+                    return _extract_error_message(parsed["error"])[:200]
+                if "message" in parsed:
+                    return _extract_error_message(parsed["message"])[:200]
+        except json.JSONDecodeError:
+            pass
+        return re.sub(r"\s+", " ", text)[:200]
+
+    def _get_json_once(self, url: str, timeout: float) -> Any:
+        headers = self._headers("application/json")
+        headers.pop("Content-Type", None)
+        host = urlparse(url).netloc or url
+        if httpx is not None:
+            try:
+                with _make_httpx_client(timeout) as client:
+                    response = client.get(url, headers=headers)
+            except httpx.TimeoutException as exc:
+                raise ProviderError(
+                    f"获取模型列表超时（{timeout:.0f}s）：请检查网络或服务响应。",
+                    code="timeout",
+                ) from exc
+            except httpx.HTTPError as exc:
+                raise ProviderError(
+                    f"无法连接模型服务（{host}）：{exc}",
+                    code="network_error",
+                ) from exc
+            if response.status_code >= 400:
+                raise _HttpStatusError(response.status_code, response.text[:800])
+            text = response.text
+        else:
+            request = urllib.request.Request(url, headers=headers, method="GET")
+            try:
+                with urllib.request.urlopen(request, timeout=timeout) as response:
+                    text = response.read().decode("utf-8", errors="replace")
+            except urllib.error.HTTPError as exc:
+                detail = exc.read().decode("utf-8", errors="replace")[:800]
+                raise _HttpStatusError(exc.code, detail) from exc
+            except urllib.error.URLError as exc:
+                raise ProviderError(
+                    f"无法连接模型服务（{host}）：{exc.reason}",
+                    code="network_error",
+                ) from exc
+            except TimeoutError as exc:
+                raise ProviderError(
+                    f"获取模型列表超时（{timeout:.0f}s）：请检查网络或服务响应。",
+                    code="timeout",
+                ) from exc
+            except OSError as exc:
+                raise ProviderError(
+                    f"无法连接模型服务（{host}）：{exc}",
+                    code="network_error",
+                ) from exc
+        try:
+            return json.loads(text)
+        except json.JSONDecodeError as exc:
+            raise ProviderError(
+                "返回格式异常：接口返回的不是 JSON，请检查 Base URL 或手动添加模型。",
+                code="parse_error",
+            ) from exc
+
+    @staticmethod
+    def _parse_models_payload(data: Any) -> list[dict[str, Any]]:
+        raw_items: Any = None
+        if isinstance(data, dict):
+            if isinstance(data.get("data"), list):
+                raw_items = data["data"]
+            elif isinstance(data.get("models"), list):
+                raw_items = data["models"]
+        elif isinstance(data, list):
+            raw_items = data
+        if raw_items is None:
+            raise ProviderError(
+                "返回格式异常：接口未返回有效的模型列表 JSON，请检查 Base URL 或手动添加模型。",
+                code="parse_error",
+            )
+        models: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for entry in raw_items:
+            model_id = ""
+            owned_by = ""
+            display_name = ""
+            created: Any = None
+            if isinstance(entry, str):
+                model_id = entry.strip()
+            elif isinstance(entry, dict):
+                model_id = str(
+                    entry.get("id")
+                    or entry.get("name")
+                    or entry.get("model")
+                    or ""
+                ).strip()
+                owned_by = str(
+                    entry.get("owned_by")
+                    or entry.get("publisher")
+                    or entry.get("provider")
+                    or ""
+                ).strip()
+                raw_display = str(
+                    entry.get("display_name") or entry.get("name") or ""
+                ).strip()
+                if raw_display and raw_display != model_id:
+                    display_name = raw_display
+                created = entry.get("created")
+            if not model_id or model_id in seen:
+                continue
+            seen.add(model_id)
+            item: dict[str, Any] = {"id": model_id}
+            if owned_by:
+                item["owned_by"] = owned_by
+            if display_name:
+                item["display_name"] = display_name
+            if created is not None:
+                item["created"] = created
+            models.append(item)
+        models.sort(key=lambda m: m["id"].lower())
+        return models
+
+    def list_models(self) -> dict[str, Any]:
+        urls = self._models_urls()
+        try:
+            raw_timeout = float(self.config.get("timeout_seconds") or 30)
+        except (TypeError, ValueError):
+            raw_timeout = 30.0
+        timeout = min(max(raw_timeout, 5.0), 30.0)
+        used_url = urls[0]
+        data: Any = None
+        for idx, url in enumerate(urls):
+            used_url = url
+            try:
+                data = self._get_json_once(url, timeout)
+                break
+            except _HttpStatusError as exc:
+                if exc.status_code == 404 and idx + 1 < len(urls):
+                    continue
+                detail = self._format_http_detail(exc.detail)
+                suffix = f"（{detail}）" if detail else ""
+                if exc.status_code == 401:
+                    raise ProviderError(
+                        f"鉴权失败（HTTP 401）：API 密钥无效、已过期或未填写，请检查 API 密钥与环境变量。{suffix}",
+                        code="auth_error",
+                        status_code=401,
+                    ) from exc
+                if exc.status_code == 403:
+                    raise ProviderError(
+                        f"权限不足（HTTP 403）：当前 API 密钥无权访问模型列表接口。{suffix}",
+                        code="auth_error",
+                        status_code=403,
+                    ) from exc
+                if exc.status_code == 404:
+                    raise ProviderError(
+                        f"模型列表接口不存在（HTTP 404）：{url}。请检查 Base URL 或手动添加模型名称。",
+                        code="not_found",
+                        status_code=404,
+                    ) from exc
+                if exc.status_code == 429:
+                    raise ProviderError(
+                        f"请求过于频繁或账户额度不足（HTTP 429），请稍后重试。{suffix}",
+                        code="rate_limit",
+                        status_code=429,
+                    ) from exc
+                if 500 <= exc.status_code < 600:
+                    raise ProviderError(
+                        f"上游模型服务异常（HTTP {exc.status_code}），请稍后重试。{suffix}",
+                        code="server_error",
+                        status_code=exc.status_code,
+                    ) from exc
+                raise ProviderError(
+                    f"配置或请求参数错误（HTTP {exc.status_code}）：{detail or '请检查网关配置'}",
+                    code="http_error",
+                    status_code=exc.status_code,
+                ) from exc
+        models = self._parse_models_payload(data)
+        return {"endpoint": used_url, "models": models}
+
     def _headers(self, accept: str) -> dict[str, str]:
         headers = {"Content-Type": "application/json", "Accept": accept}
         api_key = _resolve_api_key(self.config)
@@ -478,8 +785,18 @@ class OpenAICompatibleProvider(BaseProvider):
             thinking_enabled and _is_strict_reasoning_model(model)
         ):
             payload["temperature"] = float(temperature)
-        if self.config.get("max_tokens"):
-            payload["max_tokens"] = int(self.config["max_tokens"])
+        raw_max_tokens = (
+            overrides["max_tokens"]
+            if isinstance(overrides, dict) and "max_tokens" in overrides
+            else self.config.get("max_tokens")
+        )
+        if raw_max_tokens is not None and not isinstance(raw_max_tokens, bool) and str(raw_max_tokens).strip() != "":
+            try:
+                max_tokens_val = int(raw_max_tokens)
+            except (TypeError, ValueError):
+                max_tokens_val = 0
+            if max_tokens_val > 0:
+                payload["max_tokens"] = max_tokens_val
         extra_body = self.config.get("extra_body")
         if isinstance(extra_body, dict):
             for key, value in copy.deepcopy(extra_body).items():
@@ -523,7 +840,9 @@ class OpenAICompatibleProvider(BaseProvider):
         except json.JSONDecodeError as exc:
             raise ProviderError(f"模型返回的不是 JSON：{text[:300]}") from exc
 
-    def _post_json(self, url: str, payload: dict[str, Any], timeout: float) -> dict[str, Any]:
+    def _post_json_with_payload(
+        self, url: str, payload: dict[str, Any], timeout: float
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
         current = payload
         data: Any = None
         for attempt in range(2):
@@ -543,34 +862,65 @@ class OpenAICompatibleProvider(BaseProvider):
         if not isinstance(data, dict):
             preview = json.dumps(data, ensure_ascii=False)[:300]
             raise ProviderError(f"模型返回格式异常：{preview}")
+        return data, current
+
+    def _post_json(self, url: str, payload: dict[str, Any], timeout: float) -> dict[str, Any]:
+        data, _effective = self._post_json_with_payload(url, payload, timeout)
         return data
 
-    def _parse_completion_data(self, data: dict[str, Any]) -> CompletionResult:
-        """解析非流式（或流式接口返回的完整 JSON）响应。"""
+    def _extract_completion_parts(
+        self, data: dict[str, Any]
+    ) -> tuple[str, str, dict[str, Any], str]:
+        """解析完整 JSON 响应，返回 ``(content, reasoning, usage, finish_reason)``。"""
         choices = data.get("choices") or []
+        if data.get("error") and not choices:
+            raise ProviderError(f"模型服务返回错误：{_extract_error_message(data['error'])}")
         if not isinstance(choices, list) or not choices:
             preview = json.dumps(data, ensure_ascii=False)[:300]
             raise ProviderError(f"模型返回缺少 choices：{preview}")
         first = choices[0] if isinstance(choices[0], dict) else {}
+        finish_reason = str(first.get("finish_reason") or "").strip()
         message = first.get("message")
         if not isinstance(message, dict):
             message = first.get("delta") if isinstance(first.get("delta"), dict) else {}
         content_text = _text_from_field(message.get("content"))
         content, inline_reasoning = strip_think_tags(content_text)
         reasoning_parts: list[str] = []
+        seen_reasoning: set[str] = set()
         for key in ("reasoning_content", "reasoning"):
             value = _text_from_field(message.get(key)).strip()
-            if value:
+            if value and value not in seen_reasoning:
+                seen_reasoning.add(value)
                 reasoning_parts.append(value)
-        if inline_reasoning:
+        if inline_reasoning and inline_reasoning not in seen_reasoning:
             reasoning_parts.append(inline_reasoning)
-        if not content.strip():
-            raise ProviderError("模型返回了空内容")
         usage = data.get("usage")
+        return (
+            content.strip(),
+            "\n".join(reasoning_parts).strip(),
+            copy.deepcopy(usage) if isinstance(usage, dict) else {},
+            finish_reason,
+        )
+
+    def _parse_completion_data(
+        self, data: dict[str, Any], *, sent_max_tokens: Any = None
+    ) -> CompletionResult:
+        """解析非流式（或流式接口返回的完整 JSON）响应。"""
+        content, reasoning, usage, finish_reason = self._extract_completion_parts(data)
+        if not content:
+            raise ProviderError(
+                _format_empty_content_error(
+                    finish_reason=finish_reason,
+                    reasoning=reasoning,
+                    usage=usage,
+                    max_tokens=sent_max_tokens,
+                )
+            )
         return CompletionResult(
-            content=content.strip(),
-            reasoning="\n".join(reasoning_parts).strip(),
-            usage=copy.deepcopy(usage) if isinstance(usage, dict) else {},
+            content=content,
+            reasoning=reasoning,
+            usage=usage,
+            finish_reason=finish_reason,
         )
 
     def complete_with_reasoning(
@@ -580,12 +930,37 @@ class OpenAICompatibleProvider(BaseProvider):
         overrides: dict[str, Any] | None = None,
     ) -> CompletionResult:
         url, _model = self._endpoint()
-        payload, thinking_enabled = self._build_payload(
+        current, thinking_enabled = self._build_payload(
             messages, overrides=overrides, stream=False
         )
         timeout = compute_dynamic_timeout(self.config, messages, thinking_enabled)
-        data = self._post_json(url, payload, timeout)
-        return self._parse_completion_data(data)
+        for length_attempt in range(2):
+            data, effective = self._post_json_with_payload(url, current, timeout)
+            content, reasoning, usage, finish_reason = self._extract_completion_parts(data)
+            if content:
+                return CompletionResult(
+                    content=content,
+                    reasoning=reasoning,
+                    usage=usage,
+                    finish_reason=finish_reason,
+                )
+            if (
+                length_attempt == 0
+                and finish_reason == "length"
+                and "max_tokens" in effective
+            ):
+                current = dict(effective)
+                current.pop("max_tokens", None)
+                continue
+            raise ProviderError(
+                _format_empty_content_error(
+                    finish_reason=finish_reason,
+                    reasoning=reasoning,
+                    usage=usage,
+                    max_tokens=effective.get("max_tokens"),
+                )
+            )
+        raise ProviderError("模型返回了空内容")
 
     def complete(
         self,
@@ -684,155 +1059,199 @@ class OpenAICompatibleProvider(BaseProvider):
         overrides: dict[str, Any] | None = None,
     ) -> CompletionResult:
         url, _model = self._endpoint()
-        payload, thinking_enabled = self._build_payload(
+        current, thinking_enabled = self._build_payload(
             messages, overrides=overrides, stream=True
         )
         timeout = compute_dynamic_timeout(self.config, messages, thinking_enabled)
 
-        content_parts: list[str] = []
-        reasoning_parts: list[str] = []
-        usage: dict[str, Any] = {}
-        splitter = ThinkTagSplitter()
+        all_reasoning_parts: list[str] = []
         reasoning_emitter = _StrippingEmitter(on_reasoning)
-        content_emitter = _StrippingEmitter(on_content)
 
-        def emit_reasoning(text: str) -> None:
-            if not text:
-                return
-            reasoning_parts.append(text)
-            reasoning_emitter.push(text)
+        for length_attempt in range(2):
+            content_parts: list[str] = []
+            attempt_reasoning_parts: list[str] = []
+            usage: dict[str, Any] = {}
+            finish_reason = ""
+            splitter = ThinkTagSplitter()
+            content_emitter = _StrippingEmitter(on_content)
 
-        def emit_content(text: str) -> None:
-            if not text:
-                return
-            content_parts.append(text)
-            content_emitter.push(text)
+            def emit_reasoning(text: str) -> None:
+                if not text:
+                    return
+                all_reasoning_parts.append(text)
+                attempt_reasoning_parts.append(text)
+                reasoning_emitter.push(text)
 
-        def feed_content(text: str) -> None:
-            for kind, piece in splitter.feed(text):
+            def emit_content(text: str) -> None:
+                if not text:
+                    return
+                content_parts.append(text)
+                content_emitter.push(text)
+
+            def feed_content(text: str) -> None:
+                for kind, piece in splitter.feed(text):
+                    if kind == "reasoning":
+                        emit_reasoning(piece)
+                    else:
+                        emit_content(piece)
+
+            def handle_chunk(chunk: Any) -> None:
+                nonlocal usage, finish_reason
+                if not isinstance(chunk, dict):
+                    return
+                chunk_usage = chunk.get("usage")
+                if isinstance(chunk_usage, dict):
+                    usage = copy.deepcopy(chunk_usage)
+                choices = chunk.get("choices")
+                if chunk.get("error") and not choices:
+                    raise ProviderError(
+                        f"模型服务返回错误：{_extract_error_message(chunk['error'])}"
+                    )
+                if not isinstance(choices, list):
+                    return
+                for choice in choices:
+                    if not isinstance(choice, dict):
+                        continue
+                    choice_finish = str(choice.get("finish_reason") or "").strip()
+                    if choice_finish:
+                        finish_reason = choice_finish
+                    delta = choice.get("delta")
+                    if not isinstance(delta, dict):
+                        delta = choice.get("message") if isinstance(choice.get("message"), dict) else {}
+                    seen_delta_reasoning: set[str] = set()
+                    for key in ("reasoning_content", "reasoning"):
+                        value = _text_from_field(delta.get(key))
+                        if value and value not in seen_delta_reasoning:
+                            seen_delta_reasoning.add(value)
+                            emit_reasoning(value)
+                    content_value = _text_from_field(delta.get("content"))
+                    if content_value:
+                        feed_content(content_value)
+
+            def handle_data(data_text: str) -> bool:
+                stripped = data_text.strip()
+                if not stripped:
+                    return False
+                if stripped == "[DONE]":
+                    return True
+                try:
+                    obj = json.loads(stripped)
+                except json.JSONDecodeError:
+                    # 兼容：多个单行 data 被合并，或服务器省略了事件间空行。
+                    handled = False
+                    for line in stripped.splitlines():
+                        line = line.strip()
+                        if not line:
+                            continue
+                        if line == "[DONE]":
+                            return True
+                        try:
+                            obj_line = json.loads(line)
+                        except json.JSONDecodeError:
+                            continue
+                        handled = True
+                        handle_chunk(obj_line)
+                    if not handled:
+                        raise ProviderError(f"模型返回了无法解析的流数据：{stripped[:300]}")
+                    return False
+                handle_chunk(obj)
+                return False
+
+            def handle_text(text: str) -> None:
+                nonlocal usage, finish_reason
+                stripped = text.strip()
+                if not stripped:
+                    raise ProviderError("模型返回了空内容")
+                try:
+                    obj = json.loads(stripped)
+                except json.JSONDecodeError:
+                    # Content-Type 标错但实际是 SSE 文本时的兜底。
+                    data_lines: list[str] = []
+                    for raw_line in stripped.splitlines():
+                        line = raw_line.strip()
+                        if not line:
+                            if data_lines:
+                                handle_data("\n".join(data_lines))
+                                data_lines = []
+                            continue
+                        if line.startswith("data:"):
+                            value = line[5:].strip()
+                            data_lines.append(value)
+                        elif line == "[DONE]":
+                            return
+                    if data_lines:
+                        handle_data("\n".join(data_lines))
+                    return
+                if not isinstance(obj, dict):
+                    raise ProviderError(f"模型返回格式异常：{stripped[:300]}")
+                parsed_content, parsed_reasoning, parsed_usage, parsed_finish = (
+                    self._extract_completion_parts(obj)
+                )
+                usage = copy.deepcopy(parsed_usage)
+                finish_reason = parsed_finish
+                emit_reasoning(parsed_reasoning)
+                emit_content(parsed_content)
+
+            for attempt in range(2):
+                try:
+                    self._stream_once(
+                        url,
+                        current,
+                        timeout,
+                        on_data=handle_data,
+                        on_text=handle_text,
+                    )
+                    break
+                except _HttpStatusError as exc:
+                    retry_payload = (
+                        _strip_unsupported_params(current, exc.detail)
+                        if exc.status_code == 400
+                        else None
+                    )
+                    if attempt == 0 and retry_payload is not None:
+                        current = retry_payload
+                        continue
+                    raise ProviderError(f"API 返回 HTTP {exc.status_code}：{exc.detail}") from exc
+
+            for kind, piece in splitter.flush():
                 if kind == "reasoning":
                     emit_reasoning(piece)
                 else:
                     emit_content(piece)
 
-        def handle_chunk(chunk: Any) -> None:
-            nonlocal usage
-            if not isinstance(chunk, dict):
-                return
-            chunk_usage = chunk.get("usage")
-            if isinstance(chunk_usage, dict):
-                usage = copy.deepcopy(chunk_usage)
-            choices = chunk.get("choices")
-            if not isinstance(choices, list):
-                return
-            for choice in choices:
-                if not isinstance(choice, dict):
-                    continue
-                delta = choice.get("delta")
-                if not isinstance(delta, dict):
-                    delta = choice.get("message") if isinstance(choice.get("message"), dict) else {}
-                for key in ("reasoning_content", "reasoning"):
-                    value = _text_from_field(delta.get(key))
-                    if value:
-                        emit_reasoning(value)
-                content_value = _text_from_field(delta.get("content"))
-                if content_value:
-                    feed_content(content_value)
-
-        def handle_data(data_text: str) -> bool:
-            stripped = data_text.strip()
-            if not stripped:
-                return False
-            if stripped == "[DONE]":
-                return True
-            try:
-                obj = json.loads(stripped)
-            except json.JSONDecodeError:
-                # 兼容：多个单行 data 被合并，或服务器省略了事件间空行。
-                handled = False
-                for line in stripped.splitlines():
-                    line = line.strip()
-                    if not line:
-                        continue
-                    if line == "[DONE]":
-                        return True
-                    try:
-                        obj_line = json.loads(line)
-                    except json.JSONDecodeError:
-                        continue
-                    handled = True
-                    handle_chunk(obj_line)
-                if not handled:
-                    raise ProviderError(f"模型返回了无法解析的流数据：{stripped[:300]}")
-                return False
-            handle_chunk(obj)
-            return False
-
-        def handle_text(text: str) -> None:
-            nonlocal usage
-            stripped = text.strip()
-            if not stripped:
-                raise ProviderError("模型返回了空内容")
-            try:
-                obj = json.loads(stripped)
-            except json.JSONDecodeError:
-                # Content-Type 标错但实际是 SSE 文本时的兜底。
-                data_lines: list[str] = []
-                for raw_line in stripped.splitlines():
-                    line = raw_line.strip()
-                    if not line:
-                        if data_lines:
-                            handle_data("\n".join(data_lines))
-                            data_lines = []
-                        continue
-                    if line.startswith("data:"):
-                        value = line[5:].strip()
-                        data_lines.append(value)
-                    elif line == "[DONE]":
-                        return
-                if data_lines:
-                    handle_data("\n".join(data_lines))
-                return
-            if not isinstance(obj, dict):
-                raise ProviderError(f"模型返回格式异常：{stripped[:300]}")
-            parsed = self._parse_completion_data(obj)
-            usage = copy.deepcopy(parsed.usage)
-            emit_reasoning(parsed.reasoning)
-            emit_content(parsed.content)
-
-        current = payload
-        for attempt in range(2):
-            try:
-                self._stream_once(
-                    url,
-                    current,
-                    timeout,
-                    on_data=handle_data,
-                    on_text=handle_text,
+            content = "".join(content_parts).strip()
+            reasoning = "".join(all_reasoning_parts).strip()
+            attempt_reasoning = "".join(attempt_reasoning_parts).strip()
+            if content:
+                return CompletionResult(
+                    content=content,
+                    reasoning=reasoning,
+                    usage=usage,
+                    finish_reason=finish_reason,
                 )
-                break
-            except _HttpStatusError as exc:
-                retry_payload = (
-                    _strip_unsupported_params(current, exc.detail)
-                    if exc.status_code == 400
-                    else None
+            if (
+                length_attempt == 0
+                and finish_reason == "length"
+                and "max_tokens" in current
+            ):
+                old_limit = current.pop("max_tokens", None)
+                notice = (
+                    f"\n\n[提示：思考过程已触及 max_tokens={old_limit} 上限，"
+                    "已自动取消 max_tokens 限制并重试…]\n\n"
                 )
-                if attempt == 0 and retry_payload is not None:
-                    current = retry_payload
-                    continue
-                raise ProviderError(f"API 返回 HTTP {exc.status_code}：{exc.detail}") from exc
-
-        for kind, piece in splitter.flush():
-            if kind == "reasoning":
-                emit_reasoning(piece)
-            else:
-                emit_content(piece)
-
-        content = "".join(content_parts).strip()
-        reasoning = "".join(reasoning_parts).strip()
-        if not content:
-            raise ProviderError("模型返回了空内容")
-        return CompletionResult(content=content, reasoning=reasoning, usage=usage)
+                all_reasoning_parts.append(notice)
+                if callable(on_reasoning):
+                    on_reasoning(notice)
+                continue
+            raise ProviderError(
+                _format_empty_content_error(
+                    finish_reason=finish_reason,
+                    reasoning=attempt_reasoning or reasoning,
+                    usage=usage,
+                    max_tokens=current.get("max_tokens"),
+                )
+            )
+        raise ProviderError("模型返回了空内容")
 
 
 class _ACPProcess:
@@ -1116,6 +1535,12 @@ class ACPStdioProvider(BaseProvider):
                 "ACP 代理没有返回文本。请确认该 Agent 支持文本对话，或检查其权限/模型配置。"
             )
         return text
+
+    def list_models(self) -> dict[str, Any]:
+        raise ProviderError(
+            "当前供应商类型不支持远程获取模型列表，请手动填写模型名称。",
+            code="unsupported_provider",
+        )
 
     def test(self) -> str:
         return self.complete([{"role": "user", "content": "请只回复两个字母：OK"}])[:500]

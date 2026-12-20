@@ -1,0 +1,161 @@
+"use strict";
+
+const assert = require("assert");
+const fs = require("fs");
+const path = require("path");
+const vm = require("vm");
+const icons = require("../js/icons.js");
+
+const root = path.resolve(__dirname, "..");
+const repoRoot = path.resolve(root, "..");
+
+const html = fs.readFileSync(path.join(root, "ui", "taskpane.html"), "utf8");
+const taskpaneCss = fs.readFileSync(path.join(root, "ui", "taskpane.css"), "utf8");
+const taskpaneJs = fs.readFileSync(path.join(root, "js", "taskpane.js"), "utf8");
+const ribbonXml = fs.readFileSync(path.join(root, "ribbon.xml"), "utf8");
+const ribbonJs = fs.readFileSync(path.join(root, "js", "ribbon.js"), "utf8");
+const presetsPy = fs.readFileSync(path.join(repoRoot, "zhproof", "ai", "presets.py"), "utf8");
+
+function checkSvgString(name, markup, requireExplicitSize) {
+    assert.strictEqual(typeof markup, "string", name + " must be string");
+    const openCount = (markup.match(/<svg\b/g) || []).length;
+    const closeCount = (markup.match(/<\/svg>/g) || []).length;
+    assert.strictEqual(openCount, 1, name + " must have exactly one <svg>");
+    assert.strictEqual(closeCount, 1, name + " must have exactly one </svg>");
+    assert.match(markup, /viewBox="[^"]+"/, name + " must declare viewBox");
+    if (requireExplicitSize) {
+        assert.match(markup, /\bwidth="\d+"/, name + " must declare explicit numeric width");
+        assert.match(markup, /\bheight="\d+"/, name + " must declare explicit numeric height");
+        assert.ok(!/var\(--/.test(markup), name + " must not use CSS variables");
+        assert.ok(!/currentColor/.test(markup), name + " must not use currentColor");
+    }
+}
+
+// 1) All built-in ICONS and VENDOR_ICONS are valid SVGs.
+Object.keys(icons.ICONS).forEach((name) => {
+    checkSvgString("ICONS." + name, icons.ICONS[name], false);
+});
+Object.keys(icons.VENDOR_ICONS).forEach((name) => {
+    checkSvgString("VENDOR_ICONS." + name, icons.VENDOR_ICONS[name].svg, false);
+});
+
+// 2) Every data-icon in taskpane.html exists in ICONS.
+const htmlIconMatches = [...html.matchAll(/data-icon="([^"]+)"/g)].map((m) => m[1]);
+assert.ok(htmlIconMatches.length >= 25, "expected rich icon coverage in taskpane.html");
+htmlIconMatches.forEach((name) => {
+    assert.ok(icons.hasIcon(name), "Missing icon in icons.js for HTML data-icon: " + name);
+});
+
+// 3) Every data-vendor-icon in taskpane.html exists in VENDOR_ICONS.
+const htmlVendorMatches = [...html.matchAll(/data-vendor-icon="([^"]+)"/g)].map((m) => m[1]);
+htmlVendorMatches.forEach((name) => {
+    assert.ok(
+        Object.prototype.hasOwnProperty.call(icons.VENDOR_ICONS, name),
+        "Missing vendor icon in icons.js: " + name
+    );
+});
+
+// 4) Every literal icon used in taskpane.js via icons.el / setBtn / renderIconText exists.
+const jsIconPatterns = [
+    /icons\.el\(\s*"([^"]+)"/g,
+    /setBtn\([^,]+,\s*"([^"]+)"/g,
+    /renderIconText\([^,]+,\s*"([^"]+)"/g
+];
+const jsIcons = new Set();
+jsIconPatterns.forEach((re) => {
+    for (const match of taskpaneJs.matchAll(re)) {
+        if (match[1]) {
+            jsIcons.add(match[1]);
+        }
+    }
+});
+jsIcons.forEach((name) => {
+    assert.ok(icons.hasIcon(name), "Missing icon in icons.js for taskpane.js: " + name);
+});
+
+// 5) Every preset icon in zhproof/ai/presets.py exists in VENDOR_ICONS (+ fallback types).
+const presetIcons = [...presetsPy.matchAll(/"icon":\s*"([^"]+)"/g)].map((m) => m[1]);
+assert.ok(presetIcons.length >= 11, "expected >=11 preset icons in presets.py");
+[...presetIcons, "custom", "acp_stdio", "mock"].forEach((key) => {
+    assert.ok(
+        Object.prototype.hasOwnProperty.call(icons.VENDOR_ICONS, key),
+        "Missing VENDOR_ICONS entry for preset/type: " + key
+    );
+});
+
+// 6) inferVendorKey resolves presets, hostnames, and types.
+assert.strictEqual(icons.inferVendorKey({ type: "mock" }), "mock");
+assert.strictEqual(icons.inferVendorKey({ type: "acp_stdio" }), "acp_stdio");
+assert.strictEqual(icons.inferVendorKey({ preset_id: "dsh", type: "openai_compatible" }), "dsh");
+assert.strictEqual(icons.inferVendorKey({ base_url: "https://api.deepseek.com/v1" }), "deepseek");
+assert.strictEqual(icons.inferVendorKey({ base_url: "http://127.0.0.1:9999/v1" }), "custom");
+
+// 7) WPS Ribbon XML + JS + standalone SVG assets.
+const buttonIds = [...ribbonXml.matchAll(/<button[^>]*\bid="([^"]+)"/g)].map((m) => m[1]);
+assert.strictEqual(buttonIds.length, 3, "expected 3 Ribbon buttons");
+const ribbonButtons = [...ribbonXml.matchAll(/<button[^>]*>/g)].map((m) => m[0]);
+ribbonButtons.forEach((tag) => {
+    assert.match(tag, /getImage="GetImage"/, "Ribbon button missing getImage: " + tag);
+});
+
+const sandbox = { window: {} };
+vm.runInNewContext(ribbonJs, sandbox);
+assert.strictEqual(typeof sandbox.GetImage, "function", "ribbon.js must define GetImage");
+buttonIds.forEach((id) => {
+    const relPath = sandbox.GetImage({ Id: id });
+    const absPath = path.join(root, relPath);
+    assert.ok(fs.existsSync(absPath), "Missing Ribbon SVG asset: " + absPath);
+    const svgContent = fs.readFileSync(absPath, "utf8");
+    checkSvgString(relPath, svgContent, true);
+});
+
+// 8) Version sync & forbidden calls audit.
+assert.strictEqual((html.match(/\?v=0\.4\.4/g) || []).length, 0, "stale ?v=0.4.4 link found");
+assert.strictEqual((html.match(/\?v=0\.5\.0/g) || []).length, 6, "expected 6 ?v=0.5.0 links in taskpane.html");
+assert.ok(!html.includes("thinkingMeta"), "thinkingMeta word count pill must be removed");
+assert.ok(!html.includes("scienceThinkingMeta"), "scienceThinkingMeta word count pill must be removed");
+assert.ok(!taskpaneJs.includes("thinkingMeta"), "taskpane.js must not reference thinkingMeta");
+assert.ok(!taskpaneJs.includes("scienceThinkingMeta"), "taskpane.js must not reference scienceThinkingMeta");
+assert.strictEqual((taskpaneJs.match(/\balert\s*\(/g) || []).length, 0, "alert() forbidden in taskpane.js");
+assert.strictEqual((taskpaneJs.match(/\bconfirm\s*\(/g) || []).length, 0, "confirm() forbidden in taskpane.js");
+assert.ok(html.includes("v0.5.0"), "header version pill must show v0.5.0");
+
+// 9) General-purpose science review UI anchors.
+["scienceDocType", "scienceFilterRow", "scienceCoverageBox"].forEach((id) => {
+    assert.ok(html.includes('id="' + id + '"'), "taskpane.html missing #" + id);
+});
+
+// 10) Pure general-purpose edition: no mode-specific UI or residual references.
+// 片段拆分拼接，避免测试源码自身在版本审计的正则扫描中命中。
+const join = (...parts) => parts.join("");
+const forbiddenFragments = [
+    join("science", "Mode", "Tabs"),
+    join("data-", "science-", "mode"),
+    join("nur", "sing", "SkillDir"),
+    join("skill", "Status"),
+    join("/review/", "nur", "sing"),
+    join("/review/", "config"),
+    join("skill", "Source"),
+    join("skill_", "source"),
+    join("skill_", "dir"),
+    join("science", "Nur", "sing"),
+    join("数据与", "科学性"),
+    join("统计与", "方法"),
+    "\u62a4\u7406",
+    join("nur", "sing")
+];
+[
+    ["ui/taskpane.html", html],
+    ["ui/taskpane.css", taskpaneCss],
+    ["js/taskpane.js", taskpaneJs]
+].forEach(([name, content]) => {
+    const lowered = content.toLowerCase();
+    forbiddenFragments.forEach((fragment) => {
+        assert.ok(
+            !lowered.includes(fragment.toLowerCase()),
+            name + " must not contain residual reference: " + fragment
+        );
+    });
+});
+
+console.log("icons tests OK");

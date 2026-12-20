@@ -1,5 +1,5 @@
 // 任务窗格/功能区共享的入口逻辑。
-var ZHPROOF_TASKPANE_VERSION = "0.4.1";
+var ZHPROOF_TASKPANE_VERSION = "0.5.0";
 
 function OnAddinLoad(ribbonUI) {
     if (typeof window.Application !== "object" || !window.Application) {
@@ -74,6 +74,20 @@ function OnAction(control) {
     }
     showZhProofTaskPane();
     return true;
+}
+
+function GetImage(control) {
+    var id = control && control.Id;
+    switch (id) {
+        case "btnOpenPane":
+            return "images/open-pane.svg";
+        case "btnProofSelection":
+            return "images/proof-selection.svg";
+        case "btnProofFull":
+            return "images/proof-full.svg";
+        default:
+            return "images/open-pane.svg";
+    }
 }
 
 function OnGetEnabled() {

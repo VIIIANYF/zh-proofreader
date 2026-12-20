@@ -7,6 +7,7 @@ import io
 import json
 import os
 import re
+import sys
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -16,6 +17,12 @@ from .model import CATEGORY_ALIASES, normalize_category, normalize_severity
 from .textio import decode_bytes
 
 DEFAULT_DATA_DIR = Path(__file__).resolve().parent / "data"
+if getattr(sys, "frozen", False):
+    _meipass = getattr(sys, "_MEIPASS", None)
+    if _meipass:
+        _frozen_data_dir = Path(_meipass) / "zhproof" / "data"
+        if _frozen_data_dir.is_dir():
+            DEFAULT_DATA_DIR = _frozen_data_dir
 DEFAULT_USER_DICT = Path.home() / ".zhproof" / "user_dict.json"
 
 KIND_ALIASES = {

@@ -1,5 +1,5 @@
 // 任务窗格/功能区共享的入口逻辑。
-var ZHPROOF_TASKPANE_VERSION = "0.5.0";
+var ZHPROOF_TASKPANE_VERSION = "0.5.3";
 
 function OnAddinLoad(ribbonUI) {
     if (typeof window.Application !== "object" || !window.Application) {

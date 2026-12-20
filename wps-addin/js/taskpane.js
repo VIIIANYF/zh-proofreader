@@ -5,7 +5,7 @@
     var wps = window.ZhProofWps || {};
     var icons = window.ZhProofIcons || {};
 
-    var PANEL_VERSION = "0.5.0";
+    var PANEL_VERSION = "0.5.3";
     var DEFAULT_SERVICE_URL = "http://127.0.0.1:8765";
     var DEFAULT_PROMPT_ID = "journal_full_context";
     var CHECK_KEYS = [
@@ -3116,10 +3116,26 @@
     }
 
     function locateProofItem(item) {
+        function reportLocateResult(located) {
+            if (located === false) {
+                setStatus("原文位置已变化，已定位到所在段落（建议重新校对）", "warning");
+                return;
+            }
+            setStatus("已定位：" + itemLocation(item), "success");
+        }
         try {
             if (typeof wps.locateItem === "function") {
-                wps.locateItem(state.blocks, item);
-                setStatus("已定位：" + itemLocation(item), "success");
+                var located = wps.locateItem(state.blocks, item);
+                // 兼容同步返回布尔值与异步 Promise 两种接口实现。
+                if (located && typeof located.then === "function") {
+                    located.then(function (resolved) {
+                        reportLocateResult(resolved);
+                    }, function (error) {
+                        setStatus("定位失败：" + errorMessage(error), "error");
+                    });
+                    return;
+                }
+                reportLocateResult(located);
             }
         } catch (error) {
             setStatus("定位失败：" + errorMessage(error), "error");
@@ -3932,6 +3948,59 @@
         }
     }
 
+    var remapKeySeq = 0;
+
+    function snapshotItemFields(item) {
+        var fields = {};
+        Object.keys(item).forEach(function (key) {
+            fields[key] = item[key];
+        });
+        return fields;
+    }
+
+    function captureUndoSnapshot() {
+        return {
+            blocks: state.blocks.map(function (block) {
+                return Object.assign({}, block);
+            }),
+            items: state.items.slice(),
+            // remapAfterApply 会就地更新仍存活 live item 的偏移，撤销时必须逐个还原。
+            itemFields: state.items.map(function (item) {
+                return { item: item, fields: snapshotItemFields(item) };
+            }),
+            tables: state.tables.slice()
+        };
+    }
+
+    function restoreUndoSnapshot(snapshot) {
+        state.blocks = snapshot.blocks;
+        state.items = snapshot.items;
+        state.tables = snapshot.tables;
+        (snapshot.itemFields || []).forEach(function (entry) {
+            var item = entry && entry.item;
+            var fields = (entry && entry.fields) || {};
+            if (!item) {
+                return;
+            }
+            Object.keys(item).forEach(function (key) {
+                if (!Object.prototype.hasOwnProperty.call(fields, key)) {
+                    delete item[key];
+                }
+            });
+            Object.keys(fields).forEach(function (key) {
+                item[key] = fields[key];
+            });
+        });
+    }
+
+    function clearRemapKeys(items) {
+        (items || []).forEach(function (item) {
+            if (item && Object.prototype.hasOwnProperty.call(item, "_remapKey")) {
+                delete item._remapKey;
+            }
+        });
+    }
+
     function applySingleProofItem(item, btnEl) {
         if (!item || isObjectItem(item) || item.fixable === false) {
             setStatus("该条含对象或仅提示，不可自动应用。", "error");
@@ -3952,7 +4021,7 @@
         }
         setStatus("正在应用当前条…", "loading");
         nextPaint(function () {
-            state.undoSnapshot = { blocks: state.blocks, items: state.items, tables: state.tables };
+            state.undoSnapshot = captureUndoSnapshot();
             try {
                 clearPreviewRanges();
                 var result = wps.applySingleItem(state.blocks, item, mode) || {};
@@ -3970,12 +4039,86 @@
                 }
                 state.undoOps = result.undoOps || [];
                 updateUndoButton();
-                var remapped = core.remapAfterApply
-                    ? core.remapAfterApply(state.blocks, state.items, item, mode === "revision")
-                    : { blocks: state.blocks, items: state.items.filter(function (it) { return it !== item; }) };
-                state.blocks = remapped.blocks;
-                state.items = remapped.items;
-                removeItemCardIncremental(item);
+
+                // remapAfterApply 返回的是 item 浅拷贝，而残留卡片的闭包仍绑定旧对象。
+                // 借用临时 _remapKey（浅拷贝会保留）建立克隆与原 live item 的对应关系，
+                // 再把新偏移就地写回旧对象，并立即清理临时属性。
+                var liveItems = state.items.slice();
+                var remapPrefix = "zhproof-remap-" + (++remapKeySeq) + "-";
+                var liveByKey = {};
+                liveItems.forEach(function (liveItem, index) {
+                    var key = remapPrefix + index;
+                    liveItem._remapKey = key;
+                    liveByKey[key] = liveItem;
+                });
+                var remapped;
+                try {
+                    remapped = core.remapAfterApply
+                        ? core.remapAfterApply(state.blocks, liveItems, item, mode === "revision")
+                        : {
+                            blocks: state.blocks,
+                            items: liveItems.filter(function (liveItem) { return liveItem !== item; })
+                        };
+                } finally {
+                    clearRemapKeys(liveItems);
+                }
+
+                var remappedItems = (remapped && Array.isArray(remapped.items)) ? remapped.items : [];
+                var survivingLiveItems = [];
+                var matchedLiveItems = [];
+                var remapMatched = true;
+                remappedItems.forEach(function (cloneItem) {
+                    if (!cloneItem) {
+                        remapMatched = false;
+                        return;
+                    }
+                    var liveItem = null;
+                    if (liveItems.indexOf(cloneItem) !== -1) {
+                        liveItem = cloneItem;
+                    } else if (
+                        cloneItem._remapKey &&
+                        Object.prototype.hasOwnProperty.call(liveByKey, cloneItem._remapKey)
+                    ) {
+                        liveItem = liveByKey[cloneItem._remapKey];
+                    }
+                    if (!liveItem || matchedLiveItems.indexOf(liveItem) !== -1) {
+                        remapMatched = false;
+                        return;
+                    }
+                    if (liveItem !== cloneItem) {
+                        Object.keys(cloneItem).forEach(function (field) {
+                            if (field === "_remapKey") {
+                                return;
+                            }
+                            if (liveItem[field] !== cloneItem[field]) {
+                                liveItem[field] = cloneItem[field];
+                            }
+                        });
+                    }
+                    matchedLiveItems.push(liveItem);
+                    survivingLiveItems.push(liveItem);
+                });
+                clearRemapKeys(remappedItems);
+
+                if (remapMatched) {
+                    state.blocks = remapped && remapped.blocks ? remapped.blocks : state.blocks;
+                    state.items = survivingLiveItems;
+                    var droppedItems = liveItems.filter(function (liveItem) {
+                        return liveItem !== item && matchedLiveItems.indexOf(liveItem) === -1;
+                    });
+                    removeItemCardIncremental(item);
+                    droppedItems.forEach(function (droppedItem) {
+                        removeItemCardIncremental(droppedItem);
+                    });
+                } else {
+                    // 映射异常时退回 remap 结果并整体重绘，避免残留卡片闭包绑定旧对象。
+                    state.blocks = remapped && remapped.blocks ? remapped.blocks : state.blocks;
+                    state.items = remappedItems.filter(Boolean);
+                    liveItems.forEach(function (liveItem) {
+                        liveItem._cardEl = null;
+                    });
+                    renderItems();
+                }
                 updateSummaryAndCounts();
                 if (typeof state._lastRevisionBadgeCount === "number" && mode === "revision") {
                     updateRevisionBadge(state._lastRevisionBadgeCount + 1);
@@ -4109,9 +4252,7 @@
                 state.undoOps = [];
                 updateUndoButton();
                 if (state.undoSnapshot) {
-                    state.blocks = state.undoSnapshot.blocks;
-                    state.items = state.undoSnapshot.items;
-                    state.tables = state.undoSnapshot.tables;
+                    restoreUndoSnapshot(state.undoSnapshot);
                     state.undoSnapshot = null;
                     state.scanFinished = true;
                     renderItems();

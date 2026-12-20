@@ -805,11 +805,29 @@
         return false;
     }
 
-    function makeResolved(range, via) {
+    function makeResolved(range, via, ownerObj) {
         if (!range) {
             return null;
         }
-        return { range: range, start: toNumber(range.Start), via: via };
+        return { range: range, start: toNumber(range.Start), via: via, ownerObj: ownerObj || null };
+    }
+
+    // 编辑后段落/单元格的 Range 可能已随内容移动：优先重新取 owner 对象的实时 Range，
+    // 无法刷新时仅清掉文本缓存，让调用方下次按原 Range 重新读取。
+    function refreshResolvedRange(resolved) {
+        if (!resolved) {
+            return;
+        }
+        try {
+            var owner = resolved.ownerObj;
+            if (owner && owner.Range) {
+                resolved.range = owner.Range;
+                resolved.start = toNumber(resolved.range.Start);
+            }
+        } catch (error) {
+            // ownerObj 失效时保留原 range，仅清理缓存。
+        }
+        delete resolved._storyText;
     }
 
     function resolveParagraph(block, doc, cache) {
@@ -830,7 +848,7 @@
             var direct = safeItem(paragraphs, number);
             var directRange = direct && direct.Range;
             if (directRange && textEqualsBlock(block, rangeText(directRange))) {
-                var directResolved = makeResolved(directRange, "index");
+                var directResolved = makeResolved(directRange, "index", direct);
                 if (cache && block.index !== undefined) {
                     cache[block.index] = directResolved;
                 }
@@ -840,6 +858,7 @@
         // 单遍扫描同时查找 exact 与首个 fingerprint 兜底，避免最坏情况下双倍 COM 遍历。
         var count = toNumber(paragraphs.Count);
         var firstFingerprint = null;
+        var firstFingerprintOwner = null;
         for (var i = 1; i <= count; i += 1) {
             var candidate = safeItem(paragraphs, i);
             var candidateRange = candidate && candidate.Range;
@@ -848,7 +867,7 @@
             }
             var current = rangeText(candidateRange);
             if (textEqualsBlock(block, current)) {
-                var exactResolved = makeResolved(candidateRange, "exact");
+                var exactResolved = makeResolved(candidateRange, "exact", candidate);
                 if (cache && block.index !== undefined) {
                     cache[block.index] = exactResolved;
                 }
@@ -856,10 +875,11 @@
             }
             if (!firstFingerprint && matchesBlockFingerprint(block, current)) {
                 firstFingerprint = candidateRange;
+                firstFingerprintOwner = candidate;
             }
         }
         if (firstFingerprint) {
-            var fpResolved = makeResolved(firstFingerprint, "fingerprint");
+            var fpResolved = makeResolved(firstFingerprint, "fingerprint", firstFingerprintOwner);
             if (cache && block.index !== undefined) {
                 cache[block.index] = fpResolved;
             }
@@ -893,7 +913,7 @@
             cell = row ? safeItem(row.Cells, block.col) : null;
         }
         if (cell && cell.Range && textEqualsBlock(block, rangeText(cell.Range))) {
-            return makeResolved(cell.Range, "cell");
+            return makeResolved(cell.Range, "cell", cell);
         }
         var rows = table.Rows;
         var rowCount = toNumber(rows && rows.Count);
@@ -909,7 +929,7 @@
                 }
                 var current = rangeText(candidateRange);
                 if (textEqualsBlock(block, current) || matchesBlockFingerprint(block, current)) {
-                    return makeResolved(candidateRange, "fingerprint");
+                    return makeResolved(candidateRange, "fingerprint", candidate);
                 }
             }
         }
@@ -994,6 +1014,154 @@
         return leftFull || rightFull;
     }
 
+    // 只保留同一段落/单元格内的上下文：遇到段落标记、换行或单元格标记即截断。
+    function sliceSameBlockLeft(text) {
+        var value = String(text == null ? "" : text);
+        return value.slice(
+            Math.max(value.lastIndexOf("\r"), value.lastIndexOf("\n"), value.lastIndexOf("\u0007")) + 1
+        );
+    }
+
+    function sliceSameBlockRight(text) {
+        var value = String(text == null ? "" : text);
+        var end = value.length;
+        for (var i = 0; i < value.length; i += 1) {
+            var ch = value.charAt(i);
+            if (ch === "\r" || ch === "\n" || ch === "\u0007") {
+                end = i;
+                break;
+            }
+        }
+        return value.slice(0, end);
+    }
+
+    /**
+     * 校验一条活批注的 Scope 是否仍与快照中的目标一一对应。
+     * 只通过 doc.Range 探测上下文，绝不访问 doc.Paragraphs。
+     */
+    function validateCommentScope(doc, block, item, scope) {
+        function fail(reason) {
+            return { ok: false, reason: reason };
+        }
+        if (!doc || !block || !item || !scope) {
+            return fail("missing_scope");
+        }
+        if (item.type === "insert") {
+            return fail("insert_item");
+        }
+        var expected = core.normalizeComparable(item.original || "");
+        if (expected.length === 0) {
+            return fail("empty_original");
+        }
+        var scopeStart = toNumber(scope.Start);
+        var scopeEnd = toNumber(scope.End);
+        if (scopeEnd <= scopeStart) {
+            return fail("empty_scope");
+        }
+        var scopeText = rangeText(scope);
+        if (scopeText === null || scopeText === "") {
+            return fail("unreadable_scope");
+        }
+        if (core.normalizeComparable(scopeText) !== expected) {
+            return fail("scope_text_mismatch");
+        }
+        if (stripStoryControl(scopeText) !== scopeText) {
+            return fail("scope_has_control");
+        }
+
+        var chars = Array.from(String(block.text || ""));
+        var cpStart = Math.max(0, Number(item.start) || 0);
+        var cpEnd = Math.max(cpStart, Number(item.end) || 0);
+        var leftCtx = chars.slice(Math.max(0, cpStart - 10), cpStart).join("");
+        var rightCtx = chars.slice(cpEnd, cpEnd + 10).join("");
+        var leftLen = Array.from(leftCtx).length;
+        var rightLen = Array.from(rightCtx).length;
+
+        function readProbe(start, end) {
+            if (end <= start) {
+                return "";
+            }
+            try {
+                return rangeText(doc.Range(start, end));
+            } catch (error) {
+                return null;
+            }
+        }
+
+        if (leftLen > 0 || rightLen > 0) {
+            var leftText = "";
+            if (leftLen > 0 && scopeStart > 0) {
+                var leftProbe = Math.min(scopeStart, leftLen + 24);
+                leftText = readProbe(scopeStart - leftProbe, scopeStart);
+                if (leftText === null) {
+                    return fail("left_probe_failed");
+                }
+                leftText = sliceSameBlockLeft(leftText);
+            }
+            var rightText = "";
+            if (rightLen > 0) {
+                var rightEnd = scopeEnd + rightLen + 24;
+                try {
+                    if (doc.Content && doc.Content.End != null) {
+                        rightEnd = Math.min(rightEnd, toNumber(doc.Content.End));
+                    }
+                } catch (contentError) {
+                    // 无法读取文档结尾时不额外截断，由 Range 调用自身兜底。
+                }
+                if (rightEnd > scopeEnd) {
+                    rightText = readProbe(scopeEnd, rightEnd);
+                    if (rightText === null) {
+                        return fail("right_probe_failed");
+                    }
+                    rightText = sliceSameBlockRight(rightText);
+                }
+            }
+            var lMatch = suffixMatchLen(leftText, leftCtx);
+            var rMatch = prefixMatchLen(rightText, rightCtx);
+            if (!contextAccepted(lMatch, rMatch, leftLen, rightLen)) {
+                return fail("context_mismatch");
+            }
+            if (
+                leftLen > 0 &&
+                rightLen > 0 &&
+                lMatch < leftLen &&
+                rMatch < rightLen &&
+                (lMatch < 2 || rMatch < 2)
+            ) {
+                return fail("context_too_weak");
+            }
+            if (leftLen + rightLen <= 3 && (lMatch < leftLen || rMatch < rightLen)) {
+                return fail("context_too_short");
+            }
+            return { ok: true };
+        }
+
+        // 整段就是目标词：必须紧贴段落边界，避免把“短词”当成整段。
+        var leftBoundaryOk = scopeStart <= 0;
+        if (!leftBoundaryOk) {
+            var beforeText = readProbe(scopeStart - 1, scopeStart);
+            leftBoundaryOk = beforeText === "\r" || beforeText === "\u0007";
+        }
+        if (!leftBoundaryOk) {
+            return fail("paragraph_start_mismatch");
+        }
+        var afterText = readProbe(scopeEnd, scopeEnd + 1);
+        var rightBoundaryOk = afterText === "" || afterText === "\r" || afterText === "\u0007";
+        if (!rightBoundaryOk) {
+            try {
+                if (doc.Content && scopeEnd >= toNumber(doc.Content.End)) {
+                    rightBoundaryOk = true;
+                }
+            } catch (contentError) {
+                rightBoundaryOk = false;
+            }
+        }
+        if (!rightBoundaryOk) {
+            return fail("paragraph_end_mismatch");
+        }
+        return { ok: true };
+    }
+
     function resolveItemSubRange(doc, block, resolved, item) {
         if (!doc || !block || !resolved || !resolved.range || !item) {
             return null;
@@ -1007,8 +1175,32 @@
         var chars = Array.from(String(block.text || ""));
         var cpStart = Math.max(0, Number(item.start) || 0);
         var cpEnd = Math.max(cpStart, Number(item.end) || 0);
-        var leftCtx = chars.slice(Math.max(0, cpStart - 10), cpStart).join("");
-        var rightCtx = chars.slice(cpEnd, cpEnd + 10).join("");
+        var leftCtx;
+        var rightCtx;
+        if (
+            block.raw_text != null &&
+            Array.isArray(block.u16_map) &&
+            block.u16_map.length > 1 &&
+            block.raw_text !== block.text
+        ) {
+            // 快照 text 剔除了 WPS 计入故事区的删除修订；上下文也按原始故事区
+            // （raw_text + u16_map）还原，才能与实时 Paragraph.Range.Text 对上。
+            var rawStory = String(block.raw_text);
+            var cleanLen = chars.length;
+            var leftCleanStart = Math.max(0, cpStart - 10);
+            var rightCleanEnd = Math.min(cleanLen, cpEnd + 10);
+            leftCtx = rawStory.slice(
+                core.mapCleanOffsetToRaw(block, leftCleanStart),
+                core.mapCleanOffsetToRaw(block, cpStart)
+            );
+            rightCtx = rawStory.slice(
+                core.mapCleanOffsetToRaw(block, cpEnd),
+                core.mapCleanOffsetToRaw(block, rightCleanEnd)
+            );
+        } else {
+            leftCtx = chars.slice(Math.max(0, cpStart - 10), cpStart).join("");
+            rightCtx = chars.slice(cpEnd, cpEnd + 10).join("");
+        }
         var leftLen = Array.from(leftCtx).length;
         var rightLen = Array.from(rightCtx).length;
         var expected = core.normalizeComparable(item.original);
@@ -1017,9 +1209,8 @@
         var p0 = storyStart + relStart;
         var storyLength = storyEnd - storyStart;
         var blockLength = String(block.text || "").length;
-        // 故事区只比逻辑文本长一点点（例如仅含一个段落标记）时，直接按算术
-        // 位置接受，兼容旧 mock 与没有隐藏字符的普通文档。
-        var canBypassContext = storyLength <= blockLength + 2;
+        // Mode A/B 一律走上下文校验；仅 Mode C 的有界回退允许按故事区长度差绕过。
+        var canBypassContext = false;
 
         function readText(start, end) {
             try {
@@ -1075,6 +1266,23 @@
             return lo;
         }
 
+        // 反向映射：在故事区里找到“清洗后长度恰好覆盖 cleanPos”的最小右边界。
+        function mapCleanEndToStoryPos(cleanPos) {
+            var lo = storyStart;
+            var hi = storyEnd;
+            while (lo < hi) {
+                var mid = Math.floor((lo + hi) / 2);
+                var midText = readText(storyStart, mid);
+                var midLen = midText === null ? 0 : stripStoryControl(midText).length;
+                if (midLen >= cleanPos) {
+                    hi = mid;
+                } else {
+                    lo = mid + 1;
+                }
+            }
+            return lo;
+        }
+
         // 优先一次性读取整个段落故事区文本，把扫描全部留在 JS 内存中，
         // 避免长段落里数百次 doc.Range().Text 跨进程 RPC 造成的严重卡顿。
         var fullStoryText = resolved._storyText !== undefined
@@ -1088,15 +1296,6 @@
         if (fullStoryText !== null && fullStoryText.length === storyLength) {
             var relP0 = p0 - storyStart;
             if (item.type === "insert" || expected.length === 0) {
-                if (canBypassContext) {
-                    var directPointA = Math.max(storyStart, Math.min(storyEnd, p0));
-                    return {
-                        range: doc.Range(directPointA, directPointA),
-                        start: directPointA,
-                        end: directPointA,
-                        via: "direct"
-                    };
-                }
                 var ptBaseA = Math.max(0, Math.min(fullStoryText.length, relP0));
                 var ptMaxA = Math.max(ptBaseA, fullStoryText.length - ptBaseA);
                 var ptBestA = null;
@@ -1133,7 +1332,13 @@
 
             if (relP0 >= 0 && relP0 + expectedLen <= fullStoryText.length) {
                 if (core.normalizeComparable(fullStoryText.slice(relP0, relP0 + expectedLen)) === expected) {
-                    if (canBypassContext || evaluateInMemory(fullStoryText, relP0, relP0 + expectedLen).accepted) {
+                    var fastEvalA = leftLen + rightLen === 0
+                        ? { score: 0, accepted: true }
+                        : evaluateInMemory(fullStoryText, relP0, relP0 + expectedLen);
+                    if (
+                        fastEvalA.accepted &&
+                        (leftLen + rightLen === 0 || fastEvalA.score === leftLen + rightLen)
+                    ) {
                         return {
                             range: doc.Range(p0, p0 + expectedLen),
                             start: p0,
@@ -1239,17 +1444,9 @@
         // 在内存 cleanStory 中完成全部匹配与上下文打分，再用单调二分把命中的逻辑位置映射回故事区坐标。
         if (fullStoryText !== null && fullStoryText.length < storyLength) {
             var cleanStory = stripStoryControl(fullStoryText);
+            var u16Start = core.cpToU16Offset(block.text, cpStart);
             if (item.type === "insert" || expected.length === 0) {
-                if (canBypassContext) {
-                    var directPointB = Math.max(storyStart, Math.min(storyEnd, p0));
-                    return {
-                        range: doc.Range(directPointB, directPointB),
-                        start: directPointB,
-                        end: directPointB,
-                        via: "direct"
-                    };
-                }
-                var ptBaseB = Math.max(0, Math.min(cleanStory.length, cpStart));
+                var ptBaseB = Math.max(0, Math.min(cleanStory.length, u16Start));
                 var ptMaxB = Math.max(ptBaseB, cleanStory.length - ptBaseB);
                 var ptBestB = null;
                 for (var insDeltaB = 0; insDeltaB <= ptMaxB; insDeltaB += 1) {
@@ -1270,7 +1467,7 @@
                         if (
                             !ptBestB ||
                             evInsB.score > ptBestB.score ||
-                            (evInsB.score === ptBestB.score && Math.abs(ipB - cpStart) < Math.abs(ptBestB.cp - cpStart))
+                            (evInsB.score === ptBestB.score && Math.abs(ipB - u16Start) < Math.abs(ptBestB.cp - u16Start))
                         ) {
                             ptBestB = { cp: ipB, score: evInsB.score };
                         }
@@ -1294,7 +1491,13 @@
             if (p0 >= storyStart && p0 + expectedLen <= storyEnd) {
                 var fastTextB = readText(p0, p0 + expectedLen);
                 if (fastTextB !== null && core.normalizeComparable(fastTextB) === expected) {
-                    if (canBypassContext || evaluate(p0, p0 + expectedLen).accepted) {
+                    var fastEvalB = leftLen + rightLen === 0
+                        ? { score: 0, accepted: true }
+                        : evaluate(p0, p0 + expectedLen);
+                    if (
+                        fastEvalB.accepted &&
+                        (leftLen + rightLen === 0 || fastEvalB.score === leftLen + rightLen)
+                    ) {
                         return {
                             range: doc.Range(p0, p0 + expectedLen),
                             start: p0,
@@ -1308,7 +1511,7 @@
             var bestCleanB = null;
             var scanHiB = cleanStory.length - expectedLen;
             if (scanHiB >= 0) {
-                var clampedB = Math.max(0, Math.min(scanHiB, cpStart));
+                var clampedB = Math.max(0, Math.min(scanHiB, u16Start));
                 var maxDeltaB = Math.max(clampedB, scanHiB - clampedB);
                 for (var deltaB = 0; deltaB <= maxDeltaB; deltaB += 1) {
                     var offsB = deltaB === 0 ? [0] : [deltaB, -deltaB];
@@ -1332,7 +1535,7 @@
                         if (
                             !bestCleanB ||
                             evB.score > bestCleanB.score ||
-                            (evB.score === bestCleanB.score && Math.abs(ciB - cpStart) < Math.abs(bestCleanB.ci - cpStart))
+                            (evB.score === bestCleanB.score && Math.abs(ciB - u16Start) < Math.abs(bestCleanB.ci - u16Start))
                         ) {
                             bestCleanB = { ci: ciB, cj: cjB, score: evB.score };
                         }
@@ -1358,28 +1561,18 @@
                     };
                 }
             }
-            // 目标内部夹有隐藏控制字符：只在 [mappedStart + expectedLen, +12] 内二分找到包含 cleanEnd 的最小右边界。
-            var expQLo = Math.min(storyEnd, mappedStart + expectedLen);
-            var expQHi = Math.min(storyEnd, mappedStart + expectedLen + 12);
-            while (expQLo < expQHi) {
-                var qMid = Math.floor((expQLo + expQHi) / 2);
-                var qText = readText(storyStart, qMid);
-                var qLen = qText === null ? 0 : stripStoryControl(qText).length;
-                if (qLen >= bestCleanB.cj) {
-                    expQHi = qMid;
-                } else {
-                    expQLo = qMid + 1;
-                }
-            }
-            var expVerify = readText(mappedStart, expQLo);
+            // 目标内部夹有隐藏控制字符：在 [mappedStart, storyEnd] 内二分找到覆盖 cleanEnd 的最小右边界，
+            // 不再使用写死的 +12 上限（目标内部可能含更长的 <w:del> 修订）。
+            var mappedExpandedEnd = mapCleanEndToStoryPos(bestCleanB.cj);
+            var expVerify = readText(mappedStart, mappedExpandedEnd);
             if (
                 expVerify !== null &&
                 core.normalizeComparable(stripStoryControl(expVerify)) === expected
             ) {
                 return {
-                    range: doc.Range(mappedStart, expQLo),
+                    range: doc.Range(mappedStart, mappedExpandedEnd),
                     start: mappedStart,
-                    end: expQLo,
+                    end: mappedExpandedEnd,
                     via: "expanded"
                 };
             }
@@ -1388,6 +1581,9 @@
 
         // Mode C：部分 mock 无法一次读取完整段落文本时的有界回退扫描。
         // 插入项（或原文为空的项）：只找一个插入点，不消费任何正文。
+        canBypassContext =
+            storyLength <= blockLength + (block && block.kind === "table_cell" ? 2 : 1);
+        var bypassDirectPoint = null;
         if (item.type === "insert" || expected.length === 0) {
             if (canBypassContext) {
                 var directPoint = Math.max(storyStart, Math.min(storyEnd, p0));
@@ -1443,7 +1639,13 @@
         if (p0 >= storyStart && p0 + expectedLen <= storyEnd) {
             var fastText = readText(p0, p0 + expectedLen);
             if (fastText !== null && core.normalizeComparable(fastText) === expected) {
-                if (canBypassContext) {
+                var fastEval = leftLen + rightLen === 0
+                    ? { score: 0, accepted: true }
+                    : evaluate(p0, p0 + expectedLen);
+                if (
+                    (canBypassContext || fastEval.accepted) &&
+                    (leftLen + rightLen === 0 || fastEval.score === leftLen + rightLen)
+                ) {
                     return {
                         range: doc.Range(p0, p0 + expectedLen),
                         start: p0,
@@ -1451,14 +1653,9 @@
                         via: "direct"
                     };
                 }
-                var fastEval = evaluate(p0, p0 + expectedLen);
-                if (fastEval.accepted) {
-                    return {
-                        range: doc.Range(p0, p0 + expectedLen),
-                        start: p0,
-                        end: p0 + expectedLen,
-                        via: "direct"
-                    };
+                if (canBypassContext) {
+                    // Mode C 的宽松回退：先记下算术位置，完整扫描找不到更优候选时再使用。
+                    bypassDirectPoint = p0;
                 }
             }
         }
@@ -1570,6 +1767,14 @@
                 }
             }
         }
+        if (bypassDirectPoint !== null) {
+            return {
+                range: doc.Range(bypassDirectPoint, bypassDirectPoint + expectedLen),
+                start: bypassDirectPoint,
+                end: bypassDirectPoint + expectedLen,
+                via: "direct"
+            };
+        }
         return null;
     }
 
@@ -1631,13 +1836,8 @@
         if (liveComment) {
             try {
                 var liveScope = liveComment.Scope;
-                var liveScopeText = liveScope ? rangeText(liveScope) : null;
-                if (
-                    liveScope &&
-                    item.type !== "insert" &&
-                    liveScopeText !== null &&
-                    core.normalizeComparable(liveScopeText) === core.normalizeComparable(item.original)
-                ) {
+                var liveCheck = validateCommentScope(doc, block, item, liveScope);
+                if (liveScope && liveCheck.ok) {
                     liveScope.Select();
                     return true;
                 }
@@ -1664,12 +1864,16 @@
             doc.Range(sub.start, subEnd).Select();
             return true;
         }
-        var relStart = core.mapCleanOffsetToRaw(block, item.start);
-        var relEnd = Math.max(relStart, core.mapCleanOffsetToRaw(block, item.end));
-        var start = resolved.start + relStart;
-        var end = resolved.start + relEnd;
-        doc.Range(start, Math.max(start + 1, end)).Select();
-        return true;
+        // 上下文锚定失败：只选中已解析的段落范围提示用户，绝不按算术偏移假装定位成功。
+        var resolvedEnd = resolved.range && resolved.range.End != null
+            ? toNumber(resolved.range.End)
+            : resolved.start + Math.max(1, Number(block.original_length || String(block.text || "").length || 1));
+        try {
+            doc.Range(resolved.start, Math.max(resolved.start + 1, resolvedEnd)).Select();
+        } catch (selectError) {
+            // 选区不可用时仍明确返回定位失败。
+        }
+        return false;
     }
 
     function applyItems(blocks, items, mode) {
@@ -1701,45 +1905,56 @@
             groups.forEach(function (group) {
                 var resolved = null;
                 var resolvedAttempted = false;
+                var workingBlock = Object.assign({}, group.block);
+                // 删除修订快照的原始故事区映射：快照本身会被清空，但同一批次的
+                // 其余项仍要按它还原 raw 上下文，避免把 WPS 计入故事区的 <w:del> 当错位。
+                var rawSnapshot = group.block &&
+                    group.block.raw_text != null &&
+                    Array.isArray(group.block.u16_map) &&
+                    group.block.u16_map.length > 1
+                    ? { raw_text: group.block.raw_text, u16_map: group.block.u16_map }
+                    : null;
+                function carryRawSnapshot(block) {
+                    if (rawSnapshot) {
+                        block.raw_text = rawSnapshot.raw_text;
+                        block.u16_map = rawSnapshot.u16_map;
+                    }
+                    return block;
+                }
                 group.ops.forEach(function (op) {
                     var expected = core.normalizeComparable(op.item.original);
-                    // 快路径：已有活批注且 Scope 精确覆盖原文时直接写入并删除批注，完全跳过段落重定位。
+                    // 快路径：已有活批注且 Scope 通过上下文校验时直接写入并删除批注，完全跳过段落重定位。
                     if (op.item.type !== "insert" && (op.item._commentRef || op.item._commentTag)) {
                         var liveComment = findCommentForItem(doc, op.item, commentCache);
                         if (liveComment) {
                             try {
                                 var liveScope = liveComment.Scope;
-                                if (liveScope) {
-                                    var scopeText = rangeText(liveScope);
-                                    if (
-                                        scopeText !== null &&
-                                        core.normalizeComparable(scopeText) === expected
-                                    ) {
-                                        var scopeStart = toNumber(liveScope.Start);
-                                        var scopeRevised = String(op.revised == null ? "" : op.revised);
-                                        liveScope.Text = scopeRevised;
-                                        undoOps.push({
-                                            start: scopeStart,
-                                            end: scopeStart + scopeRevised.length,
-                                            text: String(op.item.original || "")
-                                        });
-                                        applied += 1;
-                                        located.comment_scope = (located.comment_scope || 0) + 1;
-                                        try {
-                                            liveComment.Delete();
-                                        } catch (delErr) {
-                                            // 批注删除失败不影响写入。
-                                        }
-                                        if (op.item._commentTag && commentCache.byTag) {
-                                            delete commentCache.byTag[op.item._commentTag];
-                                        }
-                                        op.item._commentRef = null;
-                                        op.item._commentTag = "";
-                                        if (resolved) {
-                                            delete resolved._storyText;
-                                        }
-                                        return;
+                                var scopeCheck = validateCommentScope(doc, workingBlock, op.item, liveScope);
+                                if (liveScope && scopeCheck.ok) {
+                                    var scopeStart = toNumber(liveScope.Start);
+                                    var scopeRevised = String(op.revised == null ? "" : op.revised);
+                                    liveScope.Text = scopeRevised;
+                                    undoOps.push({
+                                        start: scopeStart,
+                                        end: scopeStart + scopeRevised.length,
+                                        text: String(op.item.original || "")
+                                    });
+                                    applied += 1;
+                                    located.comment_scope = (located.comment_scope || 0) + 1;
+                                    try {
+                                        liveComment.Delete();
+                                    } catch (delErr) {
+                                        // 批注删除失败不影响写入。
                                     }
+                                    if (op.item._commentTag && commentCache.byTag) {
+                                        delete commentCache.byTag[op.item._commentTag];
+                                    }
+                                    op.item._commentRef = null;
+                                    op.item._commentTag = "";
+                                    workingBlock = core.applyItemToBlockSnapshot(workingBlock, op.item);
+                                    carryRawSnapshot(workingBlock);
+                                    refreshResolvedRange(resolved);
+                                    return;
                                 }
                             } catch (scopeErr) {
                                 // Scope 不可用时继续走块内定位。
@@ -1749,7 +1964,7 @@
 
                     if (!resolvedAttempted) {
                         resolvedAttempted = true;
-                        resolved = resolveBlockRange(group.block, doc, blockCache);
+                        resolved = resolveBlockRange(workingBlock, doc, blockCache);
                         if (resolved) {
                             located[resolved.via] = (located[resolved.via] || 0) + 1;
                         }
@@ -1759,14 +1974,14 @@
                         return;
                     }
                     var base = resolved.start;
-                    var relStart = core.mapCleanOffsetToRaw(group.block, op.item.start);
-                    var relEnd = core.mapCleanOffsetToRaw(group.block, op.item.end);
+                    var relStart = core.mapCleanOffsetToRaw(workingBlock, op.item.start);
+                    var relEnd = core.mapCleanOffsetToRaw(workingBlock, op.item.end);
                     if (relEnd < relStart) {
                         var swap = relStart;
                         relStart = relEnd;
                         relEnd = swap;
                     }
-                    var sub = resolveItemSubRange(doc, group.block, resolved, op.item);
+                    var sub = resolveItemSubRange(doc, workingBlock, resolved, op.item);
                     if (!sub) {
                         // 上下文锚点找不到目标：只读取算术区间用于诊断，绝不写入。
                         var diagStart = base + relStart;
@@ -1834,7 +2049,6 @@
                         skipped.push({ item: op.item, reason: "写入失败：" + error.message });
                         return;
                     }
-                    delete resolved._storyText;
                     // 反向操作按 UTF-16 长度记录；撤销时按 start 升序恢复。
                     undoOps.push({
                         start: sub.start,
@@ -1843,6 +2057,9 @@
                     });
                     applied += 1;
                     removeCommentFromDoc(doc, op.item, commentCache);
+                    workingBlock = core.applyItemToBlockSnapshot(workingBlock, op.item);
+                    carryRawSnapshot(workingBlock);
+                    refreshResolvedRange(resolved);
                 });
             });
         });
@@ -2337,8 +2554,8 @@
                     if (commentCache.built && commentCache.byTag) {
                         commentCache.byTag[item._commentTag] = commentObj;
                     }
-                    // comments.Add 会向故事区插入 \u0005：失效同段文本缓存，供后续更靠前条目重新读取。
-                    delete resolved._storyText;
+                    // comments.Add 会向故事区插入 \u0005：刷新实时 Range 并失效同段文本缓存，供后续更靠前条目重新读取。
+                    refreshResolvedRange(resolved);
                     added += 1;
                 } catch (error) {
                     // 单条失败不中断整批批注。
@@ -2387,35 +2604,30 @@
             if (comment) {
                 try {
                     var scope = comment.Scope;
-                    if (scope && item.type !== "insert") {
-                        var scopeText = rangeText(scope);
-                        if (
-                            scopeText !== null &&
-                            core.normalizeComparable(scopeText) === core.normalizeComparable(item.original)
-                        ) {
-                            var absStart = toNumber(scope.Start);
-                            var revised = String(item.revised == null ? "" : item.revised);
-                            scope.Text = revised;
-                            var undoOp = {
-                                start: absStart,
-                                end: absStart + revised.length,
-                                text: String(item.original == null ? "" : item.original)
-                            };
-                            try {
-                                comment.Delete();
-                            } catch (deleteError) {
-                                // 批注删除失败不影响已写入的修改。
-                            }
-                            item._commentRef = null;
-                            item._commentTag = "";
-                            return {
-                                applied: 1,
-                                skipped: [],
-                                undoOps: [undoOp],
-                                located: { comment_scope: 1 },
-                                via: "comment_scope"
-                            };
+                    var singleScopeCheck = validateCommentScope(doc, block, item, scope);
+                    if (scope && singleScopeCheck.ok) {
+                        var absStart = toNumber(scope.Start);
+                        var revised = String(item.revised == null ? "" : item.revised);
+                        scope.Text = revised;
+                        var undoOp = {
+                            start: absStart,
+                            end: absStart + revised.length,
+                            text: String(item.original == null ? "" : item.original)
+                        };
+                        try {
+                            comment.Delete();
+                        } catch (deleteError) {
+                            // 批注删除失败不影响已写入的修改。
                         }
+                        item._commentRef = null;
+                        item._commentTag = "";
+                        return {
+                            applied: 1,
+                            skipped: [],
+                            undoOps: [undoOp],
+                            located: { comment_scope: 1 },
+                            via: "comment_scope"
+                        };
                     }
                 } catch (error) {
                     // Scope 读取或写入失败时退回常规块内定位。
@@ -2467,6 +2679,44 @@
         return null;
     }
 
+    // 真实 WPS 的 range.Text 不含 <w:del> / <w:commentReference>（\u0005）等隐藏字符，
+    // 但 Range.Start/End 仍按含这些字符的故事区坐标计数。候选范围存在隐藏字符时，
+    // 按“前缀可见长度”二分把可见文本偏移映射回故事区坐标，避免审校批注/定位整体漂移。
+    function mapVisibleRangeToStory(doc, candidateRange, visibleText, startIndex, endIndex) {
+        var base = toNumber(candidateRange.Start);
+        var span = toNumber(candidateRange.End) - base;
+        if (span <= 0 || visibleText.length >= span) {
+            return { start: base + startIndex, end: base + endIndex };
+        }
+        function prefixLength(pos) {
+            try {
+                var prefixText = rangeText(doc.Range(base, pos));
+                return prefixText === null ? 0 : stripStoryControl(prefixText).length;
+            } catch (error) {
+                return 0;
+            }
+        }
+        function boundary(visibleCount) {
+            var lo = base;
+            var hi = base + span;
+            while (lo < hi) {
+                var mid = Math.floor((lo + hi) / 2);
+                if (prefixLength(mid) >= visibleCount) {
+                    hi = mid;
+                } else {
+                    lo = mid + 1;
+                }
+            }
+            return lo;
+        }
+        var storyEnd = boundary(endIndex);
+        var storyStart = storyEnd;
+        if (endIndex > startIndex) {
+            storyStart = Math.max(base, boundary(startIndex + 1) - 1);
+        }
+        return { start: storyStart, end: storyEnd };
+    }
+
     function findAnchorSubRange(doc, candidateRange, anchorText) {
         if (!candidateRange) {
             return null;
@@ -2479,10 +2729,12 @@
         if (!anchor) {
             return null;
         }
-        var base = toNumber(candidateRange.Start);
         var index = text.indexOf(anchor);
         if (index >= 0) {
-            return doc.Range(base + index, base + index + anchor.length);
+            var mapped = mapVisibleRangeToStory(
+                doc, candidateRange, text, index, index + anchor.length
+            );
+            return doc.Range(mapped.start, mapped.end);
         }
         // 忽略空白差异的兜底：去掉全部空白后匹配，再映射回原文 UTF-16 偏移。
         var normalizedText = "";
@@ -2506,7 +2758,8 @@
         var startRel = indexMap[hit];
         var lastIndex = hit + normalizedAnchor.length - 1;
         var endRel = indexMap[lastIndex] + 1;
-        return doc.Range(base + startRel, base + endRel);
+        var mappedFallback = mapVisibleRangeToStory(doc, candidateRange, text, startRel, endRel);
+        return doc.Range(mappedFallback.start, mappedFallback.end);
     }
 
     function scanCollectionForAnchor(doc, collection, anchorText) {
@@ -2746,6 +2999,10 @@
         collectBlocks: collectBlocks,
         resolveBlockRange: resolveBlockRange,
         resolveItemSubRange: resolveItemSubRange,
+        refreshResolvedRange: refreshResolvedRange,
+        validateCommentScope: validateCommentScope,
+        sliceSameBlockLeft: sliceSameBlockLeft,
+        sliceSameBlockRight: sliceSameBlockRight,
         highlightPreview: highlightPreview,
         clearHighlights: clearHighlights,
         locateItem: locateItem,

@@ -21,7 +21,6 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from docx import Document
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 
@@ -30,6 +29,7 @@ from .docx_accepted import (
     _iter_table_grid_cells,
     iter_body_blocks,
     iter_visible_runs,
+    open_docx_document,
 )
 
 __all__ = ["add_comments_to_docx"]
@@ -289,7 +289,7 @@ def add_comments_to_docx(
             "请指定不同的输出路径，或显式传入 force_overwrite=True。"
         )
 
-    doc = Document(str(in_path))
+    doc = open_docx_document(in_path)
     if not hasattr(doc, "comments"):
         raise RuntimeError(
             "当前 python-docx 版本不支持评论 API，请升级到 python-docx>=1.2.0 后重试。"

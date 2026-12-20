@@ -13,10 +13,13 @@
 
 from __future__ import annotations
 
+import io
+import posixpath
 import re
 import zipfile
 from pathlib import Path
 from typing import Any, Iterator
+from urllib.parse import unquote
 
 from docx import Document
 from docx.oxml.ns import qn
@@ -26,6 +29,7 @@ __all__ = [
     "extract_accepted_docx",
     "iter_body_blocks",
     "iter_visible_runs",
+    "open_docx_document",
     "search_accepted_text",
 ]
 
@@ -181,6 +185,123 @@ def _check_docx_format(path: Path) -> None:
             f"文件「{path.name}」不是有效的 .docx（缺少 ZIP 文件签名 PK\\x03\\x04 或 ZIP 包已损坏）。\n"
             "请用 Word 或 WPS 打开该文件，另存为 .docx 格式后重试。"
         )
+
+
+# ---------------------------------------------------------------------------
+# 内容类型缺失兼容（如 WPS 保存后残留的 docProps/thumbnail.）
+# ---------------------------------------------------------------------------
+
+_CONTENT_TYPES_PART = "[Content_Types].xml"
+_OPC_CONTENT_TYPES_NS = "http://schemas.openxmlformats.org/package/2006/content-types"
+
+# 仅在 [Content_Types].xml 缺少声明时使用的扩展名兜底；其余部件用
+# application/octet-stream，避免 python-docx 在打开包时直接 KeyError。
+_EXTENSION_FALLBACK_CONTENT_TYPES = {
+    "png": "image/png",
+    "jpg": "image/jpeg",
+    "jpeg": "image/jpeg",
+    "gif": "image/gif",
+    "bmp": "image/bmp",
+    "tif": "image/tiff",
+    "tiff": "image/tiff",
+    "webp": "image/webp",
+    "emf": "image/x-emf",
+    "wmf": "image/x-wmf",
+    "svg": "image/svg+xml",
+}
+
+
+def _content_type_part_key(partname: str) -> str:
+    return unquote(str(partname or "")).replace("\\", "/").lstrip("/").lower()
+
+
+def _find_content_type_gaps(source: Path) -> list[str]:
+    """列出包中缺少 [Content_Types].xml 声明的部件名（以 ``/`` 开头）。
+
+    典型场景：WPS 保存文档后留下 0 字节的 ``docProps/thumbnail.`` 部件（结尾带点、
+    无扩展名），关系仍指向它却没有对应 Override，python-docx 打开时会抛出
+    ``KeyError: no content type for partname ...``。
+    """
+    gaps: list[str] = []
+    try:
+        with zipfile.ZipFile(source) as zf:
+            types_root = etree.fromstring(zf.read(_CONTENT_TYPES_PART))
+            defaults: set[str] = set()
+            overrides: set[str] = set()
+            for el in types_root:
+                local = etree.QName(el).localname
+                if local == "Default":
+                    ext = (el.get("Extension") or "").strip().lower()
+                    if ext:
+                        defaults.add(ext)
+                elif local == "Override":
+                    key = _content_type_part_key(el.get("PartName") or "")
+                    if key:
+                        overrides.add(key)
+            for info in zf.infolist():
+                name = info.filename
+                if name.endswith("/") or name == _CONTENT_TYPES_PART:
+                    continue
+                # .rels 部件由关系解析路径读取，不参与 content-type 查表。
+                if name.lower().endswith(".rels"):
+                    continue
+                # 与 python-docx 的 PackURI.ext 一致：posixpath.splitext 后去点。
+                ext = posixpath.splitext("/" + name.lstrip("/"))[1][1:].lower()
+                if (ext and ext in defaults) or _content_type_part_key(name) in overrides:
+                    continue
+                gaps.append("/" + name.lstrip("/"))
+    except (KeyError, zipfile.BadZipFile, etree.XMLSyntaxError):
+        return []
+    return gaps
+
+
+def _build_content_types_repaired_stream(source: Path, gaps: list[str]) -> io.BytesIO:
+    """在内存中为缺失内容类型的部件补建 Override 并返回修好的 docx 字节流。"""
+    with zipfile.ZipFile(source) as zin:
+        types_root = etree.fromstring(zin.read(_CONTENT_TYPES_PART))
+        for partname in gaps:
+            override = etree.SubElement(types_root, f"{{{_OPC_CONTENT_TYPES_NS}}}Override")
+            override.set("PartName", partname)
+            ext = posixpath.splitext(partname)[1][1:].lower()
+            override.set(
+                "ContentType",
+                _EXTENSION_FALLBACK_CONTENT_TYPES.get(ext, "application/octet-stream"),
+            )
+        new_types = etree.tostring(
+            types_root, xml_declaration=True, encoding="UTF-8", standalone=True
+        )
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zout:
+            for info in zin.infolist():
+                payload = (
+                    new_types
+                    if info.filename == _CONTENT_TYPES_PART
+                    else zin.read(info.filename)
+                )
+                zout.writestr(info, payload)
+    buf.seek(0)
+    return buf
+
+
+def open_docx_document(source: str | Path):
+    """用 python-docx 打开 .docx；对 [Content_Types].xml 缺项做内存级兼容修复。
+
+    正常文档不复制、不改写，直接由 ``Document(path)`` 打开；只有 python-docx
+    因缺少部件内容类型而抛 ``KeyError`` 时，才在内存中补齐 Override 后重试。
+    原稿文件始终只读，正文与关系内容不会被修改。
+    """
+    src = Path(source)
+    try:
+        return Document(str(src))
+    except KeyError:
+        gaps = _find_content_type_gaps(src)
+        if not gaps:
+            raise
+        stream = _build_content_types_repaired_stream(src, gaps)
+        try:
+            return Document(stream)
+        finally:
+            stream.close()
 
 
 # ---------------------------------------------------------------------------
@@ -799,7 +920,7 @@ def extract_accepted_docx(path: str | Path) -> dict[str, Any]:
     """解析 .docx 为接受修订后的结构化数据（见模块 docstring）。"""
     src = Path(path)
     _check_docx_format(src)
-    doc = Document(str(src))
+    doc = open_docx_document(src)
 
     num_defs = _load_numbering_defs(doc, src)
     num_counters: dict[tuple[str, int], int] = {}

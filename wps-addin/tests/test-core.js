@@ -93,6 +93,98 @@ assert.strictEqual(sequential.blocks[0].text, "aBcdef");
 assert.strictEqual(sequential.items[0].start, 3);
 assert.strictEqual(core.planApply(sequential.blocks[0], sequential.items)[0].start, 3);
 
+// remapAfterApply 应用后同步刷新长度、指纹并清空修订映射，且不修改入参。
+const snapshotText = "一二三四五六七八九十甲乙丙丁戊己庚辛壬癸";
+const linkedBlock = {
+    index: 0,
+    text: snapshotText,
+    range_start: 100,
+    range_end: 120,
+    original_range_end: 120,
+    original_length: 20,
+    head: "旧首",
+    tail: "旧尾",
+    u16_map: [0, 1, 2],
+    raw_text: "原始故事区"
+};
+const snapshotItem = { paragraph_index: 0, start: 10, end: 12, original: "甲乙", revised: "子丑寅", fixable: true };
+const snapshotRemap = core.remapAfterApply([linkedBlock], [snapshotItem], snapshotItem);
+const snapshotRemapBlock = snapshotRemap.blocks[0];
+const snapshotExpectedText = snapshotText.slice(0, 10) + "子丑寅" + snapshotText.slice(12);
+assert.strictEqual(snapshotRemapBlock.text, snapshotExpectedText);
+assert.strictEqual(snapshotRemapBlock.range_end, 100 + snapshotExpectedText.length);
+assert.strictEqual(snapshotRemapBlock.original_range_end, snapshotRemapBlock.range_end);
+assert.strictEqual(snapshotRemapBlock.original_length, snapshotExpectedText.length);
+const snapshotFingerprint = core.blockFingerprint(snapshotExpectedText);
+assert.strictEqual(snapshotRemapBlock.head, snapshotFingerprint.head);
+assert.strictEqual(snapshotRemapBlock.tail, snapshotFingerprint.tail);
+assert.strictEqual(snapshotRemapBlock.u16_map, null);
+assert.strictEqual(snapshotRemapBlock.raw_text, null);
+assert.strictEqual(linkedBlock.text, snapshotText);
+assert.strictEqual(linkedBlock.original_length, 20);
+assert.strictEqual(linkedBlock.head, "旧首");
+assert.deepStrictEqual(linkedBlock.u16_map, [0, 1, 2]);
+assert.strictEqual(linkedBlock.raw_text, "原始故事区");
+
+// applyItemToBlockSnapshot：替换返回浅拷贝，不改原 block。
+const snapshotBase = Object.assign({ extra: "keep" }, linkedBlock);
+const snapshotReplaced = core.applyItemToBlockSnapshot(snapshotBase, snapshotItem);
+assert.notStrictEqual(snapshotReplaced, snapshotBase);
+assert.strictEqual(snapshotReplaced.text, snapshotExpectedText);
+assert.strictEqual(snapshotReplaced.range_end, 100 + snapshotExpectedText.length);
+assert.strictEqual(snapshotReplaced.original_range_end, snapshotReplaced.range_end);
+assert.strictEqual(snapshotReplaced.original_length, snapshotExpectedText.length);
+const replacedFingerprint = core.blockFingerprint(snapshotExpectedText);
+assert.strictEqual(snapshotReplaced.head, replacedFingerprint.head);
+assert.strictEqual(snapshotReplaced.tail, replacedFingerprint.tail);
+assert.strictEqual(snapshotReplaced.u16_map, null);
+assert.strictEqual(snapshotReplaced.raw_text, null);
+assert.strictEqual(snapshotReplaced.extra, "keep");
+assert.strictEqual(snapshotBase.text, snapshotText);
+assert.strictEqual(snapshotBase.original_length, 20);
+assert.strictEqual(snapshotBase.head, "旧首");
+assert.deepStrictEqual(snapshotBase.u16_map, [0, 1, 2]);
+assert.strictEqual(snapshotBase.raw_text, "原始故事区");
+
+// applyItemToBlockSnapshot：插入（start === end）与 emoji 的码点偏移语义。
+const snapshotInserted = core.applyItemToBlockSnapshot(
+    snapshotBase,
+    { paragraph_index: 0, start: 2, end: 2, original: "", revised: "【新】", type: "insert", fixable: true }
+);
+const insertedExpectedText = snapshotText.slice(0, 2) + "【新】" + snapshotText.slice(2);
+assert.strictEqual(snapshotInserted.text, insertedExpectedText);
+assert.strictEqual(snapshotInserted.range_end, 100 + insertedExpectedText.length);
+assert.strictEqual(snapshotInserted.original_range_end, snapshotInserted.range_end);
+assert.strictEqual(snapshotInserted.original_length, insertedExpectedText.length);
+const insertedFingerprint = core.blockFingerprint(insertedExpectedText);
+assert.strictEqual(snapshotInserted.head, insertedFingerprint.head);
+assert.strictEqual(snapshotInserted.tail, insertedFingerprint.tail);
+assert.strictEqual(snapshotInserted.u16_map, null);
+assert.strictEqual(snapshotInserted.raw_text, null);
+assert.strictEqual(snapshotBase.text, snapshotText);
+
+const emojiBlock = {
+    index: 1,
+    text: "a😀b",
+    range_start: 0,
+    range_end: 4,
+    original_range_end: 4,
+    original_length: 4,
+    u16_map: [9],
+    raw_text: "原始"
+};
+const emojiSnapshot = core.applyItemToBlockSnapshot(
+    emojiBlock,
+    { paragraph_index: 1, start: 1, end: 2, original: "😀", revised: "中", fixable: true }
+);
+assert.strictEqual(emojiSnapshot.text, "a中b");
+assert.strictEqual(emojiSnapshot.range_end, 3);
+assert.strictEqual(emojiSnapshot.original_range_end, 3);
+assert.strictEqual(emojiSnapshot.original_length, 3);
+assert.strictEqual(emojiSnapshot.u16_map, null);
+assert.strictEqual(emojiSnapshot.raw_text, null);
+assert.strictEqual(emojiBlock.text, "a😀b");
+
 // ---------------------------------------------------------------------------
 // v0.4.0：校对批注展示文本、标签识别与“干净偏移 → 实时 Range 偏移”映射
 // ---------------------------------------------------------------------------

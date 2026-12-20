@@ -6,6 +6,8 @@ import argparse
 import inspect
 import json
 import logging
+import os
+import socket
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -61,6 +63,10 @@ THINKING_OPTION_KEYS = ("thinking_mode", "reasoning_effort", "thinking_dialect")
 
 class ZhProofHTTPServer(ThreadingHTTPServer):
     daemon_threads = True
+    if os.name == "nt":
+        # Windows 下禁用 SO_REUSEADDR，改由 server_bind 设置 SO_EXCLUSIVEADDRUSE，
+        # 避免两个进程静默绑定同一端口。
+        allow_reuse_address = False
 
     def __init__(
         self,
@@ -78,6 +84,11 @@ class ZhProofHTTPServer(ThreadingHTTPServer):
         self.pipeline = ProofreadPipeline()
         self.rag_store = RAGStore(rag_db_path)
         self.started_at = time.time()
+
+    def server_bind(self) -> None:
+        if os.name == "nt" and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
 
     def server_close(self) -> None:
         try:

@@ -6,7 +6,7 @@
 - 规则与词库都在本地，可解释、可修改；默认不联网。
 - 新增 **AI 校对 + WPS 加载项 MVP**：在 WPS 任务窗格中校对选中/全文，逐项预览、接受修改，支持高亮与修订模式，可接入 OpenAI 兼容服务或 ACP 代理（如 OpenCode）。
 - **当前范围仅 WPS 文字（Word）校对，不包含 Excel 校对**。
-- **当前版本 v0.5.0（纯净通用版）**：仅提供面向一般学术论文与专业文档的通用科学性审校，不含任何特定学科或期刊专属模板与专属配置项。
+- **当前版本 v0.5.3（纯净通用版）**：仅提供面向一般学术论文与专业文档的通用科学性审校，不含任何特定学科或期刊专属模板与专属配置项。
 - AI 段内 diff 使用 Google Diff Match Patch（DMP，Apache-2.0，源码内嵌于 `zhproof/ai/_dmp.py`），并保留规则引擎作为离线回退。
 - 输出终端报告或 JSON；可将高置信修正写入新文件（默认不覆盖原文件）。
 - 支持从标准输入读取，方便与剪贴板/编辑器/批处理脚本配合。
@@ -56,9 +56,9 @@ python -X utf8 -m zhproof check 你的文档.docx
 
 未安装 `python-docx` 时，`.txt` / `.md` 仍可正常使用；`.docx` 会给出明确的安装提示。
 
-## v0.5.0 升级亮点（纯净通用版）
+## v0.5.3 升级亮点（纯净通用版）
 
-zhproof v0.5.0 为**纯净通用版**：仅保留面向一般学术论文、研究报告、技术方案与专业文档的通用科学性审校（`general`）。`providers.json` 不再包含任何审校专属配置段；审校配置读写接口与专属学科审校接口已移除；`/review/modes` 仅返回 `general` 档案。
+zhproof v0.5.3 为**纯净通用版**：仅保留面向一般学术论文、研究报告、技术方案与专业文档的通用科学性审校（`general`）。`providers.json` 不再包含任何审校专属配置段；审校配置读写接口与专属学科审校接口已移除；`/review/modes` 仅返回 `general` 档案。
 
 ### 通用科学性审校（General Scientific Review）
 
@@ -77,9 +77,11 @@ zhproof v0.5.0 为**纯净通用版**：仅保留面向一般学术论文、研�
 - **WPS COM 优化**：文档级对象集合（图片 / 图形 / 链接 / 域 / 修订）一次性缓存并按范围复用；段落定位单遍扫描并缓存；批量操作期间暂停 / 恢复 `ScreenUpdating`，减少 COM 往返；修订写入统一走 `TrackRevisions` 守卫。
 - **默认开启 WPS 修订留痕 + 批注呈现**：任务窗格默认勾选「修订留痕应用」与「自动以批注呈现」。扫描完成后先以 `【zhproof #N｜类别】` 临时批注标注问题；点击「应用」默认以 `doc.TrackRevisions = true` 写入并自动删除该条临时批注（清除校对批注绝不误删作者或审稿专家批注）。
 - **按「接受所有修订」视图提取正文**：`zhproof/docx_accepted.py` 与 `zhproof/textio.py` 解析 `.docx` 时保留 `<w:ins>` / `<w:moveTo>`、剔除 `<w:del>` / `<w:moveFrom>`，还原自动编号、`gridSpan` / `vMerge` 合并单元格、`m:oMath` 及 Symbol 符号（`χ²` / `±`）；WPS 实时读取同样带删除修订剥离守卫（`u16_map` 映射精确回写）。
+- **审校批注锚点坐标映射**：科学性审校定位/写入批注时，若段落含已删除修订等隐藏字符（`Paragraph.Range.Text` 不含但 `Range` 坐标计数），会把可见文本偏移二分映射回原始故事区坐标，避免定位与选中范围、批注锚点整体左移。
+- **缺失内容类型容错**：当 `.docx` 的 `[Content_Types].xml` 缺少辅助部件声明（如 WPS 保存后残留的 0 字节 `docProps/thumbnail.`）导致 python-docx 无法打开时，解析器会在内存中为缺失部件补充内容类型声明后重试；原稿文件只读、正文内容与关系结构不受影响。
 - **自定义提示词 + 全文语境**：`~/.zhproof/prompts.json` 支持「勾选模式 / 自定义提示词模式」双模式，默认内置「学术论文全文语境校对」预设（始终保留不可变更的 `<pN>` 与内联对象占位符协议），默认单次全文上下文上限 `24000` 字，并可选开启 Evaluator 二次复核。
 - **本地 RAG 知识库（OpenAI 兼容 Embedding）**：基于 SQLite FTS5 + `numpy` 余弦相似度（零原生 DLL 风险），支持 `.docx` / `.pdf` / `.txt` / `.md` 导入与混合检索；Embedding 接口支持任意 OpenAI 兼容网关（如通义千问 `text-embedding-v3`），未配置 Embedding 时自动回退为中文词法检索。
-- **其他通用化增强**：内置 GB/T 7714 参考文献英文标点豁免（避免误改刊名与参考文献符号）、AI 修改理由强制 ≤20 字简明输出与智能回退、WPS 故事区上下文锚定定位（免疫未接受删除修订及连续批注引发的坐标漂移）。
+- **其他通用化增强**：内置 GB/T 7714 参考文献英文标点豁免（避免误改刊名与参考文献符号）、AI 修改理由强制 ≤20 字简明输出与智能回退、WPS 故事区上下文锚定定位（免疫未接受删除修订及连续批注引发的坐标漂移）、批注 Scope 上下文防错位校验与单条应用后活条目偏移就地重映射。
 
 ## AI 校对 + WPS 加载项（MVP）
 
@@ -101,7 +103,7 @@ npx wpsjs debug
 - OpenAI Key 建议用环境变量（`api_key_env`），不要把密钥写进共享文件。
 - 详细配置、API 格式、安全提示见 [docs/WPS-AI-MVP.md](docs/WPS-AI-MVP.md)。
 
-### 本地 API 端点（v0.5.0）
+### 本地 API 端点（v0.5.3）
 
 - 服务与能力：`GET /health`、`GET /`（服务信息与端点清单）
 - 供应商与模型：`GET /providers`、`GET /providers/presets`、`POST /providers/save`、`POST /providers/delete`、`POST /providers/active`、`POST /providers/test`、`POST /providers/models`
@@ -243,6 +245,23 @@ zh-proofreader/
 
 已提供 WPS JS 加载项 MVP（见上文与 [wps-addin/README.md](wps-addin/README.md)）。
 
+### Windows 一键安装版（独立 exe）
+
+不想手动运行 PowerShell / Node.js 时，可直接使用 Inno Setup 安装包（`zhproof-Setup-<版本>.exe`，64 位 Windows，每用户安装、默认免管理员权限，装到 `%LOCALAPPDATA%\Programs\zhproof`）：
+
+- 安装程序会先结束旧版后台服务，再安装程序文件，自动注册内置的 WPS 文字加载项并拉起后台托盘服务（监听 `127.0.0.1:8765`）。之后打开 WPS 即可在功能区使用“校对助手”，无需再手动打开 PowerShell 启动服务或安装加载项。
+- 系统托盘图标菜单提供：启动 / 停止 / 重启后台服务、打开配置目录、查看日志、修复 WPS 加载项、开机自启开关与退出。
+- 卸载时会自动停止后台服务，并且只移除 `zhproof` 自己的 WPS 加载项（保留其他加载项）；用户配置与本地知识库位于 `~/.zhproof`，默认保留。交互式卸载会询问是否同时删除，默认“否”；静默卸载不会删除用户数据。
+- 安装时可选创建桌面快捷方式与开机自启（默认勾选）；二者均可在安装后调整。
+
+开发者可在仓库根目录一键构建（需要 Python 3.10+ 并已安装 `pyinstaller`、`pystray`、`Pillow`、`python-docx`、`pypdf`、`numpy`、`scipy` 等依赖，Node.js，以及 Inno Setup 7.1.1）：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File packaging/build-installer.ps1
+```
+
+产物位于 `out\installer\zhproof-Setup-<版本>.exe`，脚本末尾会输出体积（MB）与 SHA256；`-SkipNpmBuild` 可跳过前端构建，`-SkipInno` 只生成 `dist\zhproof-desktop\`。
+
 ### 安装到普通 WPS（推荐，不再依赖 debug 服务）
 
 `npx wpsjs debug` 只写入指向 `http://127.0.0.1:3889` 的 `jspluginonline` 临时项；一旦 Vite 停止，普通 WPS 就不会再显示“校对助手”。要持久使用，安装离线包：
@@ -253,7 +272,7 @@ npm.cmd run build
 npm.cmd run install-local
 ```
 
-脚本会复制 `dist` 和 `wpsjsrpcsdk.js` 到 `%APPDATA%\kingsoft\wps\jsaddons\zhproof_0.5.0`，并把 `publish.xml` 改为离线 `<jsplugin>`。重启 WPS 后，功能区出现“校对助手” → “打开校对面板”。如果仍不显示，先完全退出 WPS（包括后台 wps.exe），再启动。
+脚本会复制 `dist` 和 `wpsjsrpcsdk.js` 到 `%APPDATA%\kingsoft\wps\jsaddons\zhproof_0.5.3`，并把 `publish.xml` 改为离线 `<jsplugin>`。重启 WPS 后，功能区出现“校对助手” → “打开校对面板”。如果仍不显示，先完全退出 WPS（包括后台 wps.exe），再启动。
 
 路线：
 

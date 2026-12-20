@@ -111,9 +111,15 @@
         appliedBlock.text = chars.join("");
         appliedBlock.range_start = Number(appliedBlock.range_start || 0);
         appliedBlock.range_end = appliedBlock.range_start + String(appliedBlock.text).length;
+        appliedBlock.original_length = String(appliedBlock.text).length;
         if (Object.prototype.hasOwnProperty.call(appliedBlock, "original_range_end")) {
             appliedBlock.original_range_end = appliedBlock.range_end;
         }
+        var appliedFingerprint = blockFingerprint(appliedBlock.text);
+        appliedBlock.head = appliedFingerprint.head;
+        appliedBlock.tail = appliedFingerprint.tail;
+        appliedBlock.u16_map = null;
+        appliedBlock.raw_text = null;
 
         resultItems = resultItems.filter(function (item) {
             if (item.paragraph_index !== blockIndex) {
@@ -145,6 +151,35 @@
             }
         });
         return { blocks: resultBlocks, items: resultItems };
+    }
+
+    /**
+     * 单条应用后的块快照：与 remapAfterApply 相同的码点偏移语义，
+     * 返回浅拷贝，不修改原 block。
+     */
+    function applyItemToBlockSnapshot(block, item) {
+        var source = block || {};
+        var result = Object.assign({}, source);
+        var chars = Array.from(String(source.text || ""));
+        var start = Math.max(0, Number(item && item.start) || 0);
+        var end = Math.max(start, Number(item && item.end) || 0);
+        start = Math.min(start, chars.length);
+        end = Math.min(end, chars.length);
+        var revised = item && item.revised != null ? item.revised : "";
+        var replacement = Array.from(String(revised));
+        chars.splice.apply(chars, [start, end - start].concat(replacement));
+        result.text = chars.join("");
+        result.range_end = Number(result.range_start || 0) + String(result.text).length;
+        result.original_length = String(result.text).length;
+        if (Object.prototype.hasOwnProperty.call(result, "original_range_end")) {
+            result.original_range_end = result.range_end;
+        }
+        var fingerprint = blockFingerprint(result.text);
+        result.head = fingerprint.head;
+        result.tail = fingerprint.tail;
+        result.u16_map = null;
+        result.raw_text = null;
+        return result;
     }
 
     function isFixable(item) {
@@ -361,6 +396,7 @@
         blockFingerprint: blockFingerprint,
         matchesFingerprint: matchesFingerprint,
         remapAfterApply: remapAfterApply,
+        applyItemToBlockSnapshot: applyItemToBlockSnapshot,
         groupItems: groupItems,
         planApply: planApply,
         planApplyAll: planApplyAll,

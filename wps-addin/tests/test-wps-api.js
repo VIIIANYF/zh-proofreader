@@ -51,6 +51,16 @@ const fakeDoc = {
             },
             set Text(value) {
                 edits.push({ start: start, end: end, value: value });
+                // 真实 WPS 的段落文本与 Range.End 会随写入实时变化。
+                const paragraph = paragraphs.find((item) => start >= item.Start && end <= item.End);
+                if (paragraph) {
+                    const localStart = start - paragraph.Start;
+                    const localEnd = end - paragraph.Start;
+                    paragraph.Text =
+                        paragraph.Text.slice(0, localStart) + value + paragraph.Text.slice(localEnd);
+                    paragraph.End = paragraph.Start + paragraph.Text.length;
+                    textRanges = [{ start: paragraph.Start, end: paragraph.End, text: paragraph.Text }];
+                }
             }
         };
     }
@@ -1298,6 +1308,545 @@ function makeRevisionHarness(paragraphText, revisions, base) {
     wps.rejectAllRevisions();
     assert.strictEqual(rejectCalls, 1);
     assert.deepStrictEqual(trace, [false, true, false, true]);
+}
+
+// 13) 同段重复词上的批注漂移：Scope 文本仍等于原文但上下文对不上时必须拒绝，
+//     并通过 block_range 改到正确位置，成功后清理旧批注。
+{
+    const text = "甲乙丙丁乙戊";
+    const h = makeCommentHarness(text);
+    const doc = h.doc;
+    const blocks = [{ index: 0, kind: "paragraph", text: text, range_start: 0, range_end: text.length, paragraph_number: 1 }];
+    const item = {
+        paragraph_index: 0,
+        start: 4,
+        end: 5,
+        original: "乙",
+        revised: "丙",
+        fixable: true,
+        source: "ai",
+        reason: "错字",
+        _commentTag: "【zhproof #1】"
+    };
+    // 漂移后的批注落在第一个“乙”上：Scope.Text 仍是“乙”，但左上下文已不是“甲乙丙丁”。
+    const drifted = h.commentsApi.Add(doc.Range(1, 2), "【zhproof #1｜AI校对】建议「乙」→「丙」\n理由：错字");
+    item._commentRef = drifted;
+    assert.strictEqual(drifted.Scope.Text, "乙");
+    assert.strictEqual(wps.validateCommentScope(doc, blocks[0], item, drifted.Scope).ok, false);
+    const result = wps.applyItems(blocks, [item], "suggest");
+    assert.strictEqual(result.applied, 1);
+    assert.ok(!result.located.comment_scope, "错位批注不得走 comment_scope 快路径");
+    assert.deepStrictEqual(result.skipped, []);
+    assert.deepStrictEqual(h.state.edits, [{ start: 4, end: 5, value: "丙" }]);
+    assert.strictEqual(drifted._deleted, true);
+    assert.strictEqual(doc.Comments.Count, 0);
+    assert.strictEqual(item._commentRef, null);
+    assert.strictEqual(item._commentTag, "");
+}
+
+// 14) 跨段标签碰撞：两段都含短词“的”，批注标签指向第一段的“的”时，
+//     必须拒绝错误段落批注，并在第二段正确位置写入。
+{
+    const textA = "这是甲段的内容";
+    const textB = "这是乙段的内容";
+    const fullText = textA + textB;
+    const state = { edits: [], comments: [], nextId: 1, selects: [], trackRevisions: false };
+    function makeRange(start, end) {
+        return {
+            Start: start,
+            End: end,
+            HighlightColorIndex: 0,
+            Select: function () {
+                state.selects.push({ start: start, end: end });
+            },
+            get Text() {
+                return fullText.slice(start, end);
+            },
+            set Text(value) {
+                state.edits.push({ start: start, end: end, value: value });
+            }
+        };
+    }
+    const paragraphRanges = [
+        makeRange(0, textA.length),
+        makeRange(textA.length, fullText.length)
+    ];
+    const commentsApi = attachCommentsApi(state);
+    const doc = {
+        Name: "tag-collision.docx",
+        Comments: commentsApi,
+        Paragraphs: {
+            Count: 2,
+            Item: function (index) {
+                return { Range: paragraphRanges[index - 1] };
+            }
+        },
+        Tables: { Count: 0, Item: function () { return null; } },
+        TrackRevisions: false,
+        Range: makeRange
+    };
+    global.window.Application = {
+        ActiveDocument: doc,
+        Selection: { Range: { Start: 0, End: 0, Select: function () {} } }
+    };
+    const block = {
+        index: 1,
+        kind: "paragraph",
+        text: textB,
+        range_start: textA.length,
+        range_end: fullText.length,
+        original_range_end: fullText.length,
+        original_length: textB.length,
+        paragraph_number: 2
+    };
+    const item = {
+        paragraph_index: 1,
+        start: 4,
+        end: 5,
+        original: "的",
+        revised: "地",
+        fixable: true,
+        source: "rule",
+        reason: "错字",
+        _commentTag: "【zhproof #1】"
+    };
+    const wrongParagraph = commentsApi.Add(makeRange(4, 5), "【zhproof #1｜规则】建议「的」→「地」");
+    assert.strictEqual(wrongParagraph.Scope.Text, "的");
+    assert.strictEqual(wps.validateCommentScope(doc, block, item, wrongParagraph.Scope).ok, false);
+    const result = wps.applyItems([block], [item], "suggest");
+    assert.strictEqual(result.applied, 1);
+    assert.ok(!result.located.comment_scope, "错误段落批注不得走 comment_scope 快路径");
+    assert.deepStrictEqual(state.edits, [
+        { start: textA.length + 4, end: textA.length + 5, value: "地" }
+    ]);
+    assert.strictEqual(wrongParagraph._deleted, true);
+    assert.strictEqual(doc.Comments.Count, 0);
+    assert.strictEqual(item._commentRef, null);
+    assert.strictEqual(item._commentTag, "");
+}
+
+// 15) storyLength === blockLength + 2（含 1 个隐藏 \u0005 与 1 个可见/被删字符）：
+//     Mode A 与 Mode B 都不再按长度差绕过上下文校验，算术 p0 处的弱命中必须拒绝。
+{
+    const blockText = "甲目标乙";
+    const item = { paragraph_index: 0, start: 1, end: 3, original: "目标", revised: "X", fixable: true };
+
+    // Mode A：Range.Text 1:1 返回整个故事区文本（包含 \u0005 与多出的可见字符）。
+    const baseA = 100;
+    const rawStoryA = "丙目标乙\u0005丁";
+    const docA = {
+        Range: function (start, end) {
+            return {
+                Start: start,
+                End: end,
+                get Text() {
+                    return rawStoryA.slice(start - baseA, end - baseA);
+                }
+            };
+        }
+    };
+    const blockA = { index: 0, kind: "paragraph", text: blockText, range_start: baseA, paragraph_number: 1 };
+    const resolvedA = { range: { Start: baseA, End: baseA + rawStoryA.length }, start: baseA, via: "index" };
+    assert.strictEqual(rawStoryA.length, blockText.length + 2);
+    assert.strictEqual(wps.resolveItemSubRange(docA, blockA, resolvedA, item), null);
+
+    // Mode B：Range.Text 省略 \u0005（长度比故事区短），fastTextB 在 p0 处仍能命中“目标”。
+    const baseB = 200;
+    const rawStoryB = rawStoryA;
+    function visibleSliceB(start, end) {
+        const from = Math.max(0, start - baseB);
+        const to = Math.min(rawStoryB.length, end - baseB);
+        if (to <= from) {
+            return "";
+        }
+        return rawStoryB.slice(from, to).replace(/\u0005/g, "");
+    }
+    const docB = {
+        Range: function (start, end) {
+            return {
+                Start: start,
+                End: end,
+                get Text() {
+                    return visibleSliceB(start, end);
+                }
+            };
+        }
+    };
+    const blockB = { index: 0, kind: "paragraph", text: blockText, range_start: baseB, paragraph_number: 1 };
+    const resolvedB = { range: { Start: baseB, End: baseB + rawStoryB.length }, start: baseB, via: "index" };
+    assert.ok(visibleSliceB(baseB, baseB + rawStoryB.length).length < rawStoryB.length);
+    assert.strictEqual(wps.resolveItemSubRange(docB, blockB, resolvedB, item), null);
+}
+
+// 16) p0 弱上下文命中（2+2/20）不得提前返回 direct：继续扫描找到同段 10+10 满分位置。
+{
+    const LEFT = "甲".repeat(5) + "乙".repeat(5);
+    const RIGHT = "丙".repeat(5) + "丁".repeat(5);
+    const WORD = "目标";
+    const leftWeak = "戊".repeat(8) + "乙乙";
+    const rightWeak = "丙丙" + "己".repeat(8);
+    const blockText = LEFT + WORD + RIGHT;
+    const story = leftWeak + WORD + rightWeak + LEFT + WORD + RIGHT;
+    const base = 500;
+    const targetStart = leftWeak.length + WORD.length + rightWeak.length + LEFT.length;
+    const doc = {
+        Range: function (start, end) {
+            return {
+                Start: start,
+                End: end,
+                get Text() {
+                    return story.slice(start - base, end - base);
+                }
+            };
+        }
+    };
+    const block = { index: 0, kind: "paragraph", text: blockText, range_start: base, paragraph_number: 1 };
+    const item = { paragraph_index: 0, start: 10, end: 12, original: WORD, revised: "X", fixable: true };
+    const sub = wps.resolveItemSubRange(
+        doc,
+        block,
+        { range: { Start: base, End: base + story.length }, start: base, via: "index" },
+        item
+    );
+    assert.ok(sub, "应找到同段的满分候选");
+    assert.strictEqual(sub.start, base + targetStart);
+    assert.strictEqual(sub.end, base + targetStart + WORD.length);
+    assert.strictEqual(sub.via, "anchored");
+}
+
+// 17) Mode B 目标词内部含 >12 字符 <w:del> 修订（按 Range.Text 省略），
+//     且静态快照 range 必须经 ownerObj.Range 刷新（同段多条倒序操作）。
+{
+    // 17a) 目标词“甲乙丙丁”内部夹 15 字符删除修订：映射终点必须二分到 storyEnd，
+    //      旧的 +12 上限会漏掉。
+    {
+        const storyBase = 700;
+        const hidden = "删".repeat(15);
+        const rawStory = "甲" + hidden + "乙丙丁";
+        function visibleAt(start, end) {
+            const from = Math.max(0, start - storyBase);
+            const to = Math.min(rawStory.length, end - storyBase);
+            if (to <= from) {
+                return "";
+            }
+            const delStart = 1;
+            const delEnd = 1 + hidden.length;
+            if (to <= delStart || from >= delEnd) {
+                return rawStory.slice(from, to);
+            }
+            return rawStory.slice(from, Math.min(to, delStart)) +
+                rawStory.slice(Math.max(from, delEnd), to);
+        }
+        const storyDoc = {
+            Range: function (start, end) {
+                return {
+                    Start: start,
+                    End: end,
+                    get Text() {
+                        return visibleAt(start, end);
+                    }
+                };
+            }
+        };
+        const storyBlock = { index: 0, kind: "paragraph", text: "甲乙丙丁", range_start: storyBase, paragraph_number: 1 };
+        const storyItem = { paragraph_index: 0, start: 0, end: 4, original: "甲乙丙丁", revised: "乙丁", fixable: true };
+        const sub = wps.resolveItemSubRange(
+            storyDoc,
+            storyBlock,
+            { range: { Start: storyBase, End: storyBase + rawStory.length }, start: storyBase, via: "index" },
+            storyItem
+        );
+        assert.ok(sub, "目标内部含 >12 字符删除修订时仍应映射到完整终点");
+        assert.strictEqual(sub.start, storyBase);
+        assert.strictEqual(sub.end, storyBase + rawStory.length);
+        assert.strictEqual(sub.via, "expanded");
+    }
+
+    // 17b) 同段两条倒序操作：第一条写入后，静态快照 range 必须经 ownerObj.Range 刷新，
+    //      否则第二条会读到过期的 End 与 _storyText 缓存而定位失败。
+    const base = 300;
+    const visibleText = "错误错误戊己庚辛";
+    const state = {
+        raw: visibleText + "删".repeat(5),
+        hiddenStart: visibleText.length,
+        hiddenEnd: visibleText.length + 5,
+        edits: [],
+        selects: [],
+        trackRevisions: false
+    };
+    function visibleSlice(start, end) {
+        const from = Math.max(0, start - base);
+        const to = Math.min(state.raw.length, end - base);
+        if (to <= from) {
+            return "";
+        }
+        if (to <= state.hiddenStart || from >= state.hiddenEnd) {
+            return state.raw.slice(from, to);
+        }
+        return state.raw.slice(from, Math.min(to, state.hiddenStart)) +
+            state.raw.slice(Math.max(from, state.hiddenEnd), to);
+    }
+    function makeRange(start, end) {
+        return {
+            Start: start,
+            End: end,
+            HighlightColorIndex: 0,
+            Select: function () {
+                state.selects.push({ start: start, end: end });
+            },
+            get Text() {
+                return visibleSlice(start, end);
+            },
+            set Text(value) {
+                state.edits.push({ start: start, end: end, value: value });
+                const from = start - base;
+                const to = end - base;
+                const delta = value.length - (to - from);
+                state.raw = state.raw.slice(0, from) + value + state.raw.slice(to);
+                if (from <= state.hiddenStart) {
+                    state.hiddenStart += delta;
+                    state.hiddenEnd += delta;
+                } else if (from < state.hiddenEnd) {
+                    state.hiddenEnd += delta;
+                }
+            }
+        };
+    }
+    const paragraphObj = {
+        get Range() {
+            return makeRange(base, base + state.raw.length);
+        }
+    };
+    const doc = {
+        Name: "mode-b-expanded.docx",
+        Content: {
+            get Start() { return 0; },
+            get End() { return base + state.raw.length; }
+        },
+        Tables: { Count: 0, Item: function () { return null; } },
+        Paragraphs: { Count: 1, Item: function () { return paragraphObj; } },
+        TrackRevisions: false,
+        Range: makeRange
+    };
+    global.window.Application = {
+        ActiveDocument: doc,
+        Selection: { Range: { Start: 0, End: 0, Select: function () {} } }
+    };
+    const block = {
+        index: 0,
+        kind: "paragraph",
+        text: visibleText,
+        range_start: base,
+        range_end: base + visibleText.length,
+        original_range_end: base + visibleText.length,
+        original_length: visibleText.length,
+        paragraph_number: 1
+    };
+
+    // refreshResolvedRange：静态快照 range 通过 ownerObj.Range 刷新，并清掉 _storyText 缓存。
+    const staleResolved = {
+        range: makeRange(base, base + visibleText.length),
+        start: base,
+        via: "index",
+        ownerObj: paragraphObj,
+        _storyText: "旧故事区文本"
+    };
+    wps.refreshResolvedRange(staleResolved);
+    assert.strictEqual(staleResolved.range.End, base + state.raw.length);
+    assert.strictEqual(staleResolved.start, base);
+    assert.strictEqual(staleResolved._storyText, undefined);
+    const brokenOwner = {
+        range: makeRange(base, base + 1),
+        start: base,
+        via: "index",
+        ownerObj: {
+            get Range() {
+                throw new Error("段落已失效");
+            }
+        },
+        _storyText: "旧故事区文本"
+    };
+    wps.refreshResolvedRange(brokenOwner);
+    assert.strictEqual(brokenOwner._storyText, undefined);
+    assert.strictEqual(brokenOwner.range.End, base + 1);
+
+    const items = [
+        { paragraph_index: 0, start: 2, end: 4, original: "错误", revised: "非常非常长的正确词", fixable: true },
+        { paragraph_index: 0, start: 0, end: 2, original: "错误", revised: "正确", fixable: true }
+    ];
+    const result = wps.applyItems([block], items, "suggest");
+    assert.strictEqual(result.applied, 2);
+    assert.deepStrictEqual(result.skipped, []);
+    assert.deepStrictEqual(state.edits, [
+        { start: base + 2, end: base + 4, value: "非常非常长的正确词" },
+        { start: base, end: base + 2, value: "正确" }
+    ]);
+    assert.strictEqual(visibleSlice(base, base + state.raw.length), "正确非常非常长的正确词戊己庚辛");
+}
+
+// ===========================================================================
+// 科学性审校 anchor 定位回归：隐藏修订字符导致的可见文本→故事区坐标偏移
+// ===========================================================================
+
+// 18) 真实 WPS 的 Paragraph.Range.Text 不含 <w:del> 隐藏字符，但 Range 坐标仍按
+//     原始故事区计数。审校批注按 anchor_text 找到的可见文本偏移必须映射回故事区坐标，
+//     否则选中/写入批注会整体左移（与截图中的错位一致）。
+{
+    const base = 100;
+    // [文本, 是否隐藏]：hidden=true 模拟被删除修订文本（不出现在 Range.Text 中，但占坐标）。
+    const layout = [
+        ["摘 要：", false],
+        ["\"自强\"", true],
+        ["“自强”", false],
+        ["、", false],
+        ["\"求富\"", true],
+        ["“求富”", false],
+        ["为口号的近代化运动。", false],
+        ["余", true],
+        ["研究梳理了档案与奏折若干，", false],
+        ["约", true],
+        ["翻译西书超过", false],
+        ["160", false],
+        ["种", false],
+        ["以上，", true],
+        ["在客观上推动了中国近代工业与科技的发展；但由于其封建衙门式的管理体制，所有洋务企业最终都未能实现“自强”的目标。", false]
+    ];
+    const cells = [];
+    layout.forEach(function (entry) {
+        Array.from(entry[0]).forEach(function (ch) {
+            cells.push({ ch: ch, hidden: Boolean(entry[1]) });
+        });
+    });
+    const visibleOfSlice = function (start, end) {
+        let out = "";
+        const from = Math.max(0, start - base);
+        const to = Math.min(cells.length, end - base);
+        for (let i = from; i < to; i += 1) {
+            if (!cells[i].hidden) {
+                out += cells[i].ch;
+            }
+        }
+        return out;
+    };
+    const visibleText = visibleOfSlice(base, base + cells.length);
+    const anchor1 = "但由于其封建衙门式的管理体制";
+    const anchor2 = "所有洋务企业最终都未能实现“自强”的目标。";
+    assert.ok(visibleText.indexOf(anchor1) >= 0);
+    assert.ok(visibleText.indexOf(anchor2) > visibleText.indexOf(anchor1));
+
+    const state = { selects: [], comments: [] };
+    function makeRange(start, end) {
+        return {
+            Start: start,
+            End: end,
+            get Text() {
+                return visibleOfSlice(start, end);
+            },
+            Select: function () {
+                state.selects.push({ start: start, end: end });
+            }
+        };
+    }
+    const commentsApi = {
+        get Count() {
+            return state.comments.length;
+        },
+        Item: function (i) {
+            return state.comments[i - 1];
+        },
+        Add: function (range, text) {
+            const record = {
+                start: range.Start,
+                end: range.End,
+                text: text,
+                // comments.Add 会在 range.End 后插入隐藏的 \u0005 引用字符（占故事区坐标）。
+                anchor: visibleOfSlice(range.Start, range.End)
+            };
+            state.comments.push(record);
+            cells.splice(range.End - base, 0, { ch: "\u0005", hidden: true });
+            return { Scope: makeRange(record.start, record.end), Range: makeRange(record.start, record.end) };
+        }
+    };
+    const paragraphObj = {
+        get Range() {
+            return makeRange(base, base + cells.length);
+        }
+    };
+    const doc = {
+        Name: "review-anchor-offset.docx",
+        get Content() {
+            return { Start: 0, End: base + cells.length };
+        },
+        Tables: { Count: 0, Item: function () { return null; } },
+        Paragraphs: { Count: 1, Item: function () { return paragraphObj; } },
+        TrackRevisions: false,
+        Comments: commentsApi,
+        Range: makeRange
+    };
+    global.window.Application = {
+        ActiveDocument: doc,
+        Selection: { Range: { Start: 0, End: 0, Select: function () {} } }
+    };
+    const blocks = [{
+        index: 0,
+        kind: "paragraph",
+        text: visibleText,
+        range_start: base,
+        range_end: base + visibleText.length,
+        paragraph_number: 1
+    }];
+
+    // 计算 anchor1 的原始故事区起点（含隐藏字符）与旧算法的可见文本起点。
+    const visibleIdx1 = visibleText.indexOf(anchor1);
+    const rawIdx1 = (function () {
+        let seen = 0;
+        for (let i = 0; i < cells.length; i += 1) {
+            if (!cells[i].hidden) {
+                if (seen === visibleIdx1) {
+                    return i;
+                }
+                seen += 1;
+            }
+        }
+        return -1;
+    })();
+    assert.ok(rawIdx1 > visibleIdx1, "fixture must contain hidden chars before anchor");
+    const oldWrongRange = wps.locateReviewCommentRange(doc, { target_id: "P001", anchor_text: anchor1 }, blocks);
+    assert.strictEqual(oldWrongRange.via, "anchor");
+    assert.strictEqual(oldWrongRange.range.Start, base + rawIdx1, "寻址必须落在原始故事区坐标");
+    assert.strictEqual(oldWrongRange.range.End, base + rawIdx1 + anchor1.length);
+    assert.strictEqual(visibleOfSlice(oldWrongRange.range.Start, oldWrongRange.range.End), anchor1);
+    state.selects.length = 0;
+    assert.strictEqual(wps.locateReviewComment({ target_id: "P001", anchor_text: anchor1 }, blocks), true);
+    assert.deepStrictEqual(state.selects[state.selects.length - 1], {
+        start: base + rawIdx1,
+        end: base + rawIdx1 + anchor1.length
+    });
+
+    // 连续写入两条批注：第一条 Comments.Add 会插入隐藏 \u0005，后续 anchor 仍需重新映射。
+    const addResult = wps.addReviewComments(
+        [
+            { target_id: "P001", anchor_text: anchor1, category: "逻辑严密性", comment: "边界需说明。" },
+            { target_id: "P001", anchor_text: anchor2, category: "论点与论据一致性", comment: "论据需补充。" }
+        ],
+        blocks
+    );
+    assert.deepStrictEqual(addResult, { added: 2, failed: 0, fallbacks: 0 });
+    assert.strictEqual(state.comments[0].anchor, anchor1);
+    assert.strictEqual(state.comments[1].anchor, anchor2);
+    assert.strictEqual(state.comments[0].start, base + rawIdx1);
+    assert.ok(state.comments[1].start > state.comments[0].start);
+
+    // 忽略空白差异的兜底分支同样须做可见→故事区坐标映射。
+    const spacedAnchor = anchor2.replace("所有", "所 有");
+    const fallbackLocated = wps.locateReviewCommentRange(
+        doc, { target_id: "P001", anchor_text: spacedAnchor }, blocks
+    );
+    assert.strictEqual(fallbackLocated.via, "anchor");
+    assert.strictEqual(
+        visibleOfSlice(fallbackLocated.range.Start, fallbackLocated.range.End).replace(/\s+/g, ""),
+        anchor2.replace(/\s+/g, "")
+    );
 }
 
 console.log("wps-api tests OK");

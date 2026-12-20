@@ -1046,6 +1046,32 @@ def _build_revision_docx(path: Path) -> Path:
     return path
 
 
+def _inject_dangling_thumbnail(path: Path) -> None:
+    """给 .docx 注入缺失内容类型的 dangling thumbnail 部件（模拟 WPS 保存坏包）。"""
+    import zipfile
+
+    from lxml import etree
+
+    with zipfile.ZipFile(path) as zf:
+        blobs = {name: zf.read(name) for name in zf.namelist()}
+    rel_ns = "http://schemas.openxmlformats.org/package/2006/relationships"
+    rels = etree.fromstring(blobs["_rels/.rels"])
+    etree.SubElement(
+        rels,
+        f"{{{rel_ns}}}Relationship",
+        Id="rIdZhproofBadThumb",
+        Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/thumbnail",
+        Target="docProps/thumbnail.",
+    )
+    blobs["_rels/.rels"] = etree.tostring(
+        rels, xml_declaration=True, encoding="UTF-8", standalone=True
+    )
+    blobs["docProps/thumbnail."] = b""
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as zf:
+        for name, blob in blobs.items():
+            zf.writestr(name, blob)
+
+
 DOCX_PLAN = {
     "stats_checks": [
         {
@@ -1214,6 +1240,42 @@ class TestGeneralReviewDocxAccepted:
         # 原稿中没有新增批注
         original_doc = Document(str(docx_path))
         assert len(list(original_doc.comments)) == 0
+
+    def test_docx_with_missing_thumbnail_content_type_still_reviews(self, tmp_path):
+        """含缺内容类型 thumbnail 的 .docx：通用科学性审校正常完成且原稿不被修改。"""
+        pytest.importorskip("docx")
+        from docx import Document
+
+        docx_path = _build_revision_docx(tmp_path / "缺缩略图类型稿.docx")
+        _inject_dangling_thumbnail(docx_path)
+        original_bytes = docx_path.read_bytes()
+
+        # 未经容错修复的裸 python-docx 打开会失败（与线上报错一致）。
+        with pytest.raises(KeyError):
+            Document(str(docx_path))
+
+        provider = _ScriptedStreamProvider(
+            [
+                {"content": DOCX_PLAN, "reasoning": "阶段一：审读接受修订后的文稿。"},
+                {"content": DOCX_FINAL, "reasoning": "阶段三：基于核验报告生成意见。"},
+            ]
+        )
+        events: list[tuple[str, dict]] = []
+        result = GeneralScientificReviewAgent().review(
+            provider,
+            docx_path=docx_path,
+            on_event=lambda name, payload: events.append((name, payload)),
+        )
+
+        assert result["ok"] is True
+        assert result["source_mode"] == "docx_accepted"
+        assert result["warnings"] == []
+        assert len(result["comments"]) == 3
+        assert result["stats_results"][0]["verdict"] == "MISMATCH"
+        assert result["stats_results"][0]["sum_counts"] == 81
+        assert events[0][0] == "extract"
+        assert events[0][1]["paragraph_count"] >= 4
+        assert docx_path.read_bytes() == original_bytes
 
 
 # ===========================================================================

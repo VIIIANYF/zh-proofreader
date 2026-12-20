@@ -110,15 +110,15 @@ buttonIds.forEach((id) => {
 });
 
 // 8) Version sync & forbidden calls audit.
-assert.strictEqual((html.match(/\?v=0\.4\.4/g) || []).length, 0, "stale ?v=0.4.4 link found");
-assert.strictEqual((html.match(/\?v=0\.5\.0/g) || []).length, 6, "expected 6 ?v=0.5.0 links in taskpane.html");
+assert.strictEqual((html.match(/\?v=0\.5\.2/g) || []).length, 0, "stale ?v=0.5.2 link found");
+assert.strictEqual((html.match(/\?v=0\.5\.3/g) || []).length, 6, "expected 6 ?v=0.5.3 links in taskpane.html");
 assert.ok(!html.includes("thinkingMeta"), "thinkingMeta word count pill must be removed");
 assert.ok(!html.includes("scienceThinkingMeta"), "scienceThinkingMeta word count pill must be removed");
 assert.ok(!taskpaneJs.includes("thinkingMeta"), "taskpane.js must not reference thinkingMeta");
 assert.ok(!taskpaneJs.includes("scienceThinkingMeta"), "taskpane.js must not reference scienceThinkingMeta");
 assert.strictEqual((taskpaneJs.match(/\balert\s*\(/g) || []).length, 0, "alert() forbidden in taskpane.js");
 assert.strictEqual((taskpaneJs.match(/\bconfirm\s*\(/g) || []).length, 0, "confirm() forbidden in taskpane.js");
-assert.ok(html.includes("v0.5.0"), "header version pill must show v0.5.0");
+assert.ok(html.includes("v0.5.3"), "header version pill must show v0.5.3");
 
 // 9) General-purpose science review UI anchors.
 ["scienceDocType", "scienceFilterRow", "scienceCoverageBox"].forEach((id) => {

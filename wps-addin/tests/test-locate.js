@@ -170,4 +170,18 @@ const wps = require("../js/wps-api.js");
     assert.strictEqual(doc.texts[1], "Qbd");
 }
 
+// 6) 目标文本已不存在：上下文锚定失败时 locateItem 必须返回 false，
+//    绝不能悄悄按快照相对偏移算出一个位置、选中它并返回 true。
+{
+    const doc = makeDoc(["甲乙丙丁戊己"]);
+    install(doc);
+    const block = { index: 0, text: "甲乙丙丁戊己", range_start: 0, paragraph_number: 1 };
+    const result = wps.locateItem(
+        [block],
+        { paragraph_index: 0, start: 1, end: 2, original: "不存在", revised: "X", fixable: true }
+    );
+    assert.strictEqual(result, false);
+    assert.strictEqual(doc.texts[0], "甲乙丙丁戊己");
+}
+
 console.log("locate tests OK");

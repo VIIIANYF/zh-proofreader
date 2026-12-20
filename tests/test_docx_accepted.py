@@ -84,6 +84,29 @@ def _inject_footnotes(path: Path, footnote_texts: list[str]) -> None:
             zf.writestr(name, blob)
 
 
+def _inject_dangling_thumbnail(path: Path) -> None:
+    """模拟 WPS 保存后遗留的坏缩略图部件：关系仍指向它，但无内容类型声明。"""
+    with zipfile.ZipFile(path) as zf:
+        blobs = {name: zf.read(name) for name in zf.namelist()}
+
+    rels = etree.fromstring(blobs["_rels/.rels"])
+    etree.SubElement(
+        rels,
+        f"{{{PKG_REL_NS}}}Relationship",
+        Id="rIdZhproofBadThumb",
+        Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/thumbnail",
+        Target="docProps/thumbnail.",
+    )
+    blobs["_rels/.rels"] = etree.tostring(
+        rels, xml_declaration=True, encoding="UTF-8", standalone=True
+    )
+    blobs["docProps/thumbnail."] = b""
+
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as zf:
+        for name, blob in blobs.items():
+            zf.writestr(name, blob)
+
+
 def _replace_first_table_with_xml(doc, tbl_xml: str):
     old = doc.add_table(rows=1, cols=1)._tbl
     new = parse_xml(tbl_xml)
@@ -382,6 +405,57 @@ class DocxAcceptedTests(unittest.TestCase):
             )
             self.assertEqual(result["不存在"], {"count": 0, "matches": []})
             self.assertNotIn("   ", result)
+
+    def test_missing_content_type_thumbnail_part_is_tolerated(self):
+        """缺失 thumbnail 内容类型（WPS 常见坏包）时，提取与批注导出仍可用且不改原稿。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            doc = Document()
+            doc.add_paragraph("正文第一段，保留原样。")
+            doc.add_paragraph("正文第二段，用于验证提取与导出。")
+            table = doc.add_table(rows=1, cols=2)
+            table.cell(0, 0).text = "列一"
+            table.cell(0, 1).text = "列二"
+            path = Path(tmp) / "缩略图缺内容类型.docx"
+            doc.save(str(path))
+            _inject_dangling_thumbnail(path)
+            before = path.read_bytes()
+
+            # 修复前：python-docx 直接打开必抛 KeyError（与线上报错一致）。
+            with self.assertRaises(KeyError) as ctx:
+                Document(str(path))
+            self.assertIn("no content type", str(ctx.exception))
+            self.assertIn("thumbnail.", str(ctx.exception))
+
+            data = extract_accepted_docx(path)
+            self.assertEqual(
+                [p["text"] for p in data["paragraphs"]],
+                ["正文第一段，保留原样。", "正文第二段，用于验证提取与导出。"],
+            )
+            self.assertEqual(data["tables"][0]["rows"], [["列一", "列二"]])
+
+            text_doc = extract(path)
+            self.assertIn("正文第一段", text_doc.text)
+            self.assertEqual(path.read_bytes(), before)
+
+            receipt = add_comments_to_docx(
+                path,
+                [
+                    {
+                        "id": "C01",
+                        "target_id": "P001",
+                        "anchor_text": "正文第一段",
+                        "comment": "请核对。",
+                    }
+                ],
+            )
+            self.assertTrue(receipt["ok"])
+            self.assertEqual(receipt["total"], 1)
+            self.assertEqual(path.read_bytes(), before)
+            exported = Document(receipt["output_path"])
+            self.assertEqual(
+                [p.text for p in exported.paragraphs],
+                ["正文第一段，保留原样。", "正文第二段，用于验证提取与导出。"],
+            )
 
     def test_add_comments_preserves_existing_and_lifts_ranges(self):
         with tempfile.TemporaryDirectory() as tmp:

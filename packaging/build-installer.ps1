@@ -21,6 +21,9 @@
 .PARAMETER SkipInno
     只生成 PyInstaller onedir 目录，不编译 Inno Setup 安装包。
 
+.PARAMETER Release
+    编译完成后，将安装包归档复制到 releases\ 目录并更新 releases\SHA256SUMS.txt。
+
 .PARAMETER PythonExe
     用于构建的 Python 可执行文件（默认 python）。
 
@@ -37,6 +40,7 @@
 param(
     [switch]$SkipNpmBuild,
     [switch]$SkipInno,
+    [switch]$Release,
     [string]$PythonExe = "python",
     [string]$Version = ""
 )
@@ -277,3 +281,24 @@ Write-Host ("  Installer: {0}" -f $InstallerPath)
 Write-Host ("  Size:      {0} MB" -f $sizeMB)
 Write-Host ("  SHA256:    {0}" -f $sha256)
 Write-Host ("  Desktop:   {0}" -f $DesktopExe)
+
+if ($Release) {
+    $ReleasesDir = Join-Path $RepoRoot "releases"
+    New-Item -ItemType Directory -Path $ReleasesDir -Force | Out-Null
+    $ReleaseDest = Join-Path $ReleasesDir (Split-Path -Leaf $InstallerPath)
+    Copy-Item -LiteralPath $InstallerPath -Destination $ReleaseDest -Force
+    $sumsPath = Join-Path $ReleasesDir "SHA256SUMS.txt"
+    $sumLines = @(
+        Get-ChildItem -LiteralPath $ReleasesDir -Filter "*.exe" -File |
+            Sort-Object -Property Name |
+            ForEach-Object {
+                $h = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash
+                "{0}  {1}" -f $h, $_.Name
+            }
+    )
+    $utf8NoBomSums = New-Object System.Text.UTF8Encoding($false)
+    [System.IO.File]::WriteAllText($sumsPath, (($sumLines -join "`n") + "`n"), $utf8NoBomSums)
+    Write-Host ""
+    Write-Host ("Archived to releases/: {0}" -f $ReleaseDest)
+    Write-Host ("Updated checksums:     {0}" -f $sumsPath)
+}

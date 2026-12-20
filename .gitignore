@@ -21,3 +21,5 @@ wps-addin/node_modules/
 wps-addin/dist/
 wps-addin/.debugTemp/
 docs/方案与实现.md
+releases/*
+!releases/README.md

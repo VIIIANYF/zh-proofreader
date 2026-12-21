@@ -4,8 +4,8 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>zhproof 配置中心</title>
-    <link rel="stylesheet" href="taskpane.css?v=0.5.4">
-    <link rel="stylesheet" href="studio.css?v=0.5.4">
+    <link rel="stylesheet" href="taskpane.css?v=0.5.4-beta2">
+    <link rel="stylesheet" href="studio.css?v=0.5.4-beta2">
 </head>
 <body data-page="studio" class="studio-page">
     <div class="studio-shell">
@@ -14,7 +14,7 @@
                 <span class="brand-mark" data-icon="brand-logo" data-icon-size="md"></span>
                 <div class="studio-brand-text">
                     <span class="studio-brand-title">zhproof 配置中心</span>
-                    <span class="version-pill">v0.5.4</span>
+                    <span class="version-pill">v0.5.4-beta2</span>
                 </div>
             </div>
             <nav class="studio-nav" id="studioNav" aria-label="配置中心导航">
@@ -39,6 +39,10 @@
                 <button type="button" class="studio-nav-item" data-studio-section="service">
                     <span data-icon="plug" data-icon-size="sm"></span>
                     <span>本地服务连接</span>
+                </button>
+                <button type="button" class="studio-nav-item" data-studio-section="review">
+                    <span data-icon="book-open" data-icon-size="sm"></span>
+                    <span>审校规则</span>
                 </button>
             </nav>
             <div class="studio-sidebar-foot">
@@ -129,11 +133,16 @@
                     <label for="kbImportTarget">目标库</label>
                     <select id="kbImportTarget"></select>
                 </div>
-                <div class="field-row">
+                <div class="path-field-row">
                     <label for="kbImportPath">文件路径</label>
-                    <input id="kbImportPath" type="text" placeholder=".docx / .pdf / .txt / .md 绝对路径" spellcheck="false">
+                    <div class="path-field-control">
+                        <textarea id="kbImportPath" rows="2" placeholder="点击「浏览文件」选择，或粘贴 .docx / .pdf / .txt / .md 绝对路径（多文件每行一个）" spellcheck="false"></textarea>
+                        <div class="path-actions-row">
+                            <button type="button" id="btnKbBrowseFile" class="mini ghost"><span data-icon="folder-plus" data-icon-size="xs"></span><span class="btn-label">浏览文件…</span></button>
+                            <button type="button" id="btnKbImportPath" class="mini"><span data-icon="file-plus" data-icon-size="xs"></span><span class="btn-label">导入文件</span></button>
+                        </div>
+                    </div>
                 </div>
-                <button type="button" id="btnKbImportPath" class="mini"><span data-icon="file-plus" data-icon-size="xs"></span><span class="btn-label">导入文件</span></button>
                 <div class="divider"></div>
                 <div class="field-row">
                     <label for="kbSourceName">来源名</label>
@@ -464,17 +473,46 @@
                 </div>
             </div>
             </section>
+            <section id="studio-review" class="studio-section">
+                <div class="studio-section-head">
+                    <h1 class="studio-section-title">审校规则</h1>
+                    <p class="studio-section-desc">导入自定义的 Markdown / TXT 审校规则文件或目录，或留空使用内置通用科学性审校规则。</p>
+                </div>
+                <div class="card">
+                    <div class="card-head">
+                        <span class="card-title"><span data-icon="book-open" data-icon-size="sm"></span><span>自定义审校规则</span></span>
+                        <span id="customReviewRulesStatus" class="pill muted">默认内置规则</span>
+                    </div>
+                    <div class="hint">可先导出规则模板，按期刊、项目或团队规范修改后导入；自定义规则仅作为只读批注补充，不会改写原稿正文。</div>
+                    <div class="path-field-row">
+                        <label for="customReviewRulesPath">规则路径</label>
+                        <div class="path-field-control">
+                            <input id="customReviewRulesPath" type="text" placeholder="留空使用内置通用规则；也可选择 .md / .txt 文件或规则目录" spellcheck="false">
+                            <div class="path-actions-row">
+                                <button type="button" id="btnBrowseReviewRuleFile" class="mini ghost"><span data-icon="file-text" data-icon-size="xs"></span><span class="btn-label">选择文件</span></button>
+                                <button type="button" id="btnBrowseReviewRuleDir" class="mini ghost"><span data-icon="folder-plus" data-icon-size="xs"></span><span class="btn-label">选择目录</span></button>
+                            </div>
+                        </div>
+                    </div>
+                    <div id="customReviewRulesHint" class="hint hidden"></div>
+                    <div class="toolbar">
+                        <button type="button" id="btnSaveReviewConfig" class="mini primary"><span data-icon="save" data-icon-size="xs"></span><span class="btn-label">保存</span></button>
+                        <button type="button" id="btnResetReviewRules" class="mini ghost"><span data-icon="undo-2" data-icon-size="xs"></span><span class="btn-label">恢复默认</span></button>
+                        <button type="button" id="btnExportReviewTemplate" class="mini ghost"><span data-icon="download" data-icon-size="xs"></span><span class="btn-label">导出规则模板 (.md)</span></button>
+                    </div>
+                </div>
+            </section>
         </main>
     </div>
 
     <div id="toast" class="toast hidden"></div>
     <footer class="status-bar"><span id="statusBar"><span data-icon="info" data-icon-size="xs"></span><span>就绪</span></span></footer>
 
-    <script src="../js/util.js?v=0.5.4"></script>
-    <script src="../js/core.js?v=0.5.4"></script>
-    <script src="../js/wps-api.js?v=0.5.4"></script>
-    <script src="../js/icons.js?v=0.5.4"></script>
+    <script src="../js/util.js?v=0.5.4-beta2"></script>
+    <script src="../js/core.js?v=0.5.4-beta2"></script>
+    <script src="../js/wps-api.js?v=0.5.4-beta2"></script>
+    <script src="../js/icons.js?v=0.5.4-beta2"></script>
     <script src="../.debugTemp/wpsjsrpcsdk.js"></script>
-    <script src="../js/taskpane.js?v=0.5.4"></script>
+    <script src="../js/taskpane.js?v=0.5.4-beta2"></script>
 </body>
 </html>

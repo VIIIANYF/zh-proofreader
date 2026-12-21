@@ -3,9 +3,8 @@
         <tabs>
             <tab id="zhproofTab" label="校对助手">
                 <group id="zhproofProofGroup" label="校对与审校">
-                    <button id="btnOpenPane" label="打开校对面板" onAction="OnAction" getEnabled="OnGetEnabled" getImage="GetImage" visible="true" size="large"/>
-                    <button id="btnProofSelection" label="校对选中" onAction="OnAction" getEnabled="OnGetEnabled" getImage="GetImage" visible="true" size="large"/>
-                    <button id="btnProofFull" label="校对全文" onAction="OnAction" getEnabled="OnGetEnabled" getImage="GetImage" visible="true" size="large"/>
+                    <button id="btnOpenPane" label="校对面板" onAction="OnAction" getEnabled="OnGetEnabled" getImage="GetImage" visible="true" size="large"/>
+                    <button id="btnProofread" label="文字校对" onAction="OnAction" getEnabled="OnGetEnabled" getImage="GetImage" visible="true" size="large"/>
                     <button id="btnScienceReview" label="科学性审校" onAction="OnAction" getEnabled="OnGetEnabled" getImage="GetImage" visible="true" size="large"/>
                 </group>
                 <group id="zhproofConfigGroup" label="配置与资源">

@@ -100,7 +100,7 @@ assert.strictEqual(icons.inferVendorKey({ base_url: "http://127.0.0.1:9999/v1" }
 
 // 7) WPS Ribbon XML + JS + standalone SVG assets + ShowDialog behavior.
 const buttonIds = [...ribbonXml.matchAll(/<button[^>]*\bid="([^"]+)"/g)].map((m) => m[1]);
-assert.strictEqual(buttonIds.length, 6, "expected 6 Ribbon buttons");
+assert.strictEqual(buttonIds.length, 5, "expected 5 Ribbon buttons");
 const ribbonButtons = [...ribbonXml.matchAll(/<button[^>]*>/g)].map((m) => m[0]);
 ribbonButtons.forEach((tag) => {
     assert.match(tag, /getImage="GetImage"/, "Ribbon button missing getImage: " + tag);
@@ -109,6 +109,7 @@ ribbonButtons.forEach((tag) => {
 const storageMap = new Map();
 const dialogCalls = [];
 const taskpaneCalls = [];
+const fakePane = { ID: "pane-1", Visible: false };
 const sandbox = {
     window: {
         devicePixelRatio: 1.5,
@@ -121,9 +122,10 @@ const sandbox = {
             ShowDialog: (url, title, w, h, isModal) => dialogCalls.push({ url, title, w, h, isModal }),
             CreateTaskPane: (url) => {
                 taskpaneCalls.push(url);
-                return { ID: "pane-1", Visible: false };
+                fakePane.Visible = false;
+                return fakePane;
             },
-            GetTaskPane: () => ({ ID: "pane-1", Visible: false })
+            GetTaskPane: () => fakePane
         }
     },
     GetUrlPath: () => "file:///addin"
@@ -142,27 +144,37 @@ sandbox.OnAction({ Id: "btnOpenPromptsKb" });
 sandbox.OnAction({ Id: "btnOpenSettings" });
 assert.strictEqual(dialogCalls.length, 2, "expected 2 ShowDialog calls from Ribbon config buttons");
 assert.strictEqual(dialogCalls[0].isModal, false, "studio dialog must be non-modal");
-assert.match(dialogCalls[0].url, /\/ui\/studio\.html\?v=0\.5\.4&section=prompts#prompts/);
+assert.match(dialogCalls[0].url, /\/ui\/studio\.html\?v=0\.5\.4-beta2&section=prompts#prompts/);
 assert.strictEqual(dialogCalls[1].isModal, false, "studio dialog must be non-modal");
-assert.match(dialogCalls[1].url, /\/ui\/studio\.html\?v=0\.5\.4&section=providers#providers/);
+assert.match(dialogCalls[1].url, /\/ui\/studio\.html\?v=0\.5\.4-beta2&section=providers#providers/);
 assert.ok(dialogCalls[0].w > 900 && dialogCalls[0].h > 700, "dialog size should scale with DPR");
+
+sandbox.OnAction({ Id: "btnProofread" });
+assert.strictEqual(storageMap.get("zhproof_pending"), "proof");
+assert.strictEqual(taskpaneCalls.length, 1);
+assert.strictEqual(fakePane.Visible, true);
+
+sandbox.OnAction({ Id: "btnOpenPane" });
+assert.strictEqual(fakePane.Visible, false, "btnOpenPane should toggle existing pane closed");
+sandbox.OnAction({ Id: "btnOpenPane" });
+assert.strictEqual(fakePane.Visible, true, "btnOpenPane should toggle existing pane open");
 
 sandbox.OnAction({ Id: "btnScienceReview" });
 assert.strictEqual(storageMap.get("zhproof_pending"), "science");
-assert.strictEqual(taskpaneCalls.length, 1);
+assert.strictEqual(fakePane.Visible, true);
 
 // 8) Version sync & forbidden calls audit.
 assert.strictEqual((html.match(/\?v=0\.5\.3/g) || []).length, 0, "stale ?v=0.5.3 link found in taskpane.html");
-assert.strictEqual((html.match(/\?v=0\.5\.4/g) || []).length, 6, "expected 6 ?v=0.5.4 links in taskpane.html");
-assert.strictEqual((studioHtml.match(/\?v=0\.5\.4/g) || []).length, 7, "expected 7 ?v=0.5.4 links in studio.html");
+assert.strictEqual((html.match(/\?v=0\.5\.4-beta2/g) || []).length, 6, "expected 6 ?v=0.5.4-beta2 links in taskpane.html");
+assert.strictEqual((studioHtml.match(/\?v=0\.5\.4-beta2/g) || []).length, 7, "expected 7 ?v=0.5.4-beta2 links in studio.html");
 assert.ok(!html.includes("thinkingMeta"), "thinkingMeta word count pill must be removed");
 assert.ok(!html.includes("scienceThinkingMeta"), "scienceThinkingMeta word count pill must be removed");
 assert.ok(!taskpaneJs.includes("thinkingMeta"), "taskpane.js must not reference thinkingMeta");
 assert.ok(!taskpaneJs.includes("scienceThinkingMeta"), "taskpane.js must not reference scienceThinkingMeta");
 assert.strictEqual((taskpaneJs.match(/\balert\s*\(/g) || []).length, 0, "alert() forbidden in taskpane.js");
 assert.strictEqual((taskpaneJs.match(/\bconfirm\s*\(/g) || []).length, 0, "confirm() forbidden in taskpane.js");
-assert.ok(html.includes("v0.5.4"), "taskpane header version pill must show v0.5.4");
-assert.ok(studioHtml.includes("v0.5.4"), "studio header version pill must show v0.5.4");
+assert.ok(html.includes("v0.5.4-beta2"), "taskpane header version pill must show v0.5.4-beta2");
+assert.ok(studioHtml.includes("v0.5.4-beta2"), "studio header version pill must show v0.5.4-beta2");
 
 // 9) Decoupled UI anchors: slim 2-tab taskpane + unified studio dialog.
 ["tab-proof", "tab-science", "btnQuickSettings", "btnManagePrompts", "btnManageKb",
@@ -173,9 +185,12 @@ assert.ok(studioHtml.includes("v0.5.4"), "studio header version pill must show v
     assert.ok(!html.includes('id="' + id + '"'), "taskpane.html must not contain moved #" + id);
 });
 ["studioNav", "studio-prompts", "studio-kb", "studio-providers", "studio-embedding", "studio-service",
- "presetEditorSelect", "kbManagerList", "providerSelect", "embBaseUrl", "serviceUrl"].forEach((id) => {
+ "studio-review", "presetEditorSelect", "kbManagerList", "btnKbBrowseFile", "providerSelect",
+ "embBaseUrl", "serviceUrl", "customReviewRulesPath", "btnBrowseReviewRuleFile",
+ "btnBrowseReviewRuleDir", "btnSaveReviewConfig", "btnResetReviewRules", "btnExportReviewTemplate"].forEach((id) => {
     assert.ok(studioHtml.includes('id="' + id + '"'), "studio.html missing #" + id);
 });
+assert.match(studioCss, /\.studio-nav-item\s*\{[^}]*justify-content:\s*flex-start/s, "studio nav items must left-align icons");
 
 // 10) UI audit: no unexpected mode-specific UI or residual references.
 // 片段拆分拼接，避免测试源码自身在版本审计的正则扫描中命中。
@@ -186,7 +201,6 @@ const forbiddenFragments = [
     join("nur", "sing", "SkillDir"),
     join("skill", "Status"),
     join("/review/", "nur", "sing"),
-    join("/review/", "config"),
     join("skill", "Source"),
     join("skill_", "source"),
     join("skill_", "dir"),

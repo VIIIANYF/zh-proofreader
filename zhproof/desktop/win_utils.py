@@ -801,3 +801,438 @@ def show_info_message(title: str, message: str) -> None:
         _show_message_box(title, message)
     except Exception:  # pragma: no cover - 无桌面/无权限环境
         LOGGER.debug("显示提示框失败", exc_info=True)
+
+
+# ---------------------------------------------------------------------------
+# 原生文件 / 文件夹资源管理器选择对话框（纯 Win32 ctypes，不依赖 tkinter）
+# ---------------------------------------------------------------------------
+_VALID_PICK_MODES = {"file", "files", "folder", "save"}
+
+OFN_OVERWRITEPROMPT = 0x00000002
+OFN_NOCHANGEDIR = 0x00000008
+OFN_ALLOWMULTISELECT = 0x00000200
+OFN_PATHMUSTEXIST = 0x00000800
+OFN_FILEMUSTEXIST = 0x00001000
+OFN_EXPLORER = 0x00080000
+
+COINIT_APARTMENTTHREADED = 0x02
+COINIT_DISABLE_OLE1DDE = 0x04
+CLSCTX_INPROC_SERVER = 0x01
+FOS_PICKFOLDERS = 0x00000020
+FOS_FORCEFILESYSTEM = 0x00000040
+FOS_NOCHANGEDIR = 0x00000008
+SIGDN_FILESYSPATH = 0x80058000
+HRESULT_CANCELLED = 0x800704C7
+S_OK = 0
+S_FALSE = 1
+
+BIF_RETURNONLYFSDIRS = 0x0001
+BIF_NEWDIALOGSTYLE = 0x0040
+
+
+def _parse_ofn_multiselect_buffer(raw_chars: str) -> list[str]:
+    """解析 GetOpenFileNameW(OFN_EXPLORER) 返回的以 NUL 分隔、双 NUL 结尾的缓冲区。"""
+    if not raw_chars:
+        return []
+    parts: list[str] = []
+    start = 0
+    length = len(raw_chars)
+    while start < length:
+        end = raw_chars.find("\0", start)
+        if end == -1:
+            token = raw_chars[start:]
+            if token:
+                parts.append(token)
+            break
+        if end == start:
+            break
+        parts.append(raw_chars[start:end])
+        start = end + 1
+    if not parts:
+        return []
+    if len(parts) == 1:
+        return [parts[0]]
+    base_dir = Path(parts[0])
+    return [str(base_dir / name) for name in parts[1:] if name]
+
+
+def _normalize_filters(filters: list[tuple[str, str]] | None) -> list[tuple[str, str]]:
+    normalized: list[tuple[str, str]] = []
+    if filters:
+        for item in filters:
+            if not isinstance(item, (list, tuple)) or len(item) != 2:
+                continue
+            label = str(item[0] or "").strip()
+            pattern = str(item[1] or "").strip()
+            if label and pattern:
+                normalized.append((label, pattern))
+    if not normalized:
+        normalized.append(("所有文件 (*.*)", "*.*"))
+    return normalized
+
+
+def _build_filter_string(filters: list[tuple[str, str]] | None) -> str:
+    pairs = _normalize_filters(filters)
+    chunks: list[str] = []
+    for label, pattern in pairs:
+        chunks.append(label)
+        chunks.append(pattern)
+    return "\0".join(chunks) + "\0\0"
+
+
+def _run_common_file_dialog(
+    mode: str,
+    hwnd_owner: Any,
+    title: str,
+    initial_dir: str,
+    filters: list[tuple[str, str]] | None,
+    default_name: str,
+    default_ext: str,
+) -> dict[str, Any]:
+    from ctypes import wintypes
+
+    class OPENFILENAMEW(ctypes.Structure):
+        _fields_ = [
+            ("lStructSize", wintypes.DWORD),
+            ("hwndOwner", wintypes.HWND),
+            ("hInstance", wintypes.HINSTANCE),
+            ("lpstrFilter", ctypes.c_void_p),
+            ("lpstrCustomFilter", ctypes.c_void_p),
+            ("nMaxCustFilter", wintypes.DWORD),
+            ("nFilterIndex", wintypes.DWORD),
+            ("lpstrFile", ctypes.c_void_p),
+            ("nMaxFile", wintypes.DWORD),
+            ("lpstrFileTitle", ctypes.c_void_p),
+            ("nMaxFileTitle", wintypes.DWORD),
+            ("lpstrInitialDir", wintypes.LPCWSTR),
+            ("lpstrTitle", wintypes.LPCWSTR),
+            ("Flags", wintypes.DWORD),
+            ("nFileOffset", wintypes.WORD),
+            ("nFileExtension", wintypes.WORD),
+            ("lpstrDefExt", wintypes.LPCWSTR),
+            ("lCustData", wintypes.LPARAM),
+            ("lpfnHook", ctypes.c_void_p),
+            ("lpTemplateName", wintypes.LPCWSTR),
+            ("pvReserved", ctypes.c_void_p),
+            ("dwReserved", wintypes.DWORD),
+            ("FlagsEx", wintypes.DWORD),
+        ]
+
+    buf_size = 65536
+    file_buf = ctypes.create_unicode_buffer(buf_size)
+    if default_name:
+        file_buf.value = str(default_name)[: buf_size - 1]
+    filter_buf = ctypes.create_unicode_buffer(_build_filter_string(filters))
+    title_buf = ctypes.create_unicode_buffer(str(title)) if title else None
+    init_dir_str = str(initial_dir or "").strip()
+    if init_dir_str:
+        init_candidate = Path(init_dir_str).expanduser()
+        if init_candidate.is_file():
+            init_candidate = init_candidate.parent
+        init_dir_buf = ctypes.create_unicode_buffer(str(init_candidate)) if init_candidate.is_dir() else None
+    else:
+        init_dir_buf = None
+    ext_clean = str(default_ext or "").strip().lstrip(".")
+    def_ext_buf = ctypes.create_unicode_buffer(ext_clean) if ext_clean else None
+
+    flags = OFN_EXPLORER | OFN_NOCHANGEDIR | OFN_PATHMUSTEXIST
+    if mode in ("file", "files"):
+        flags |= OFN_FILEMUSTEXIST
+    if mode == "files":
+        flags |= OFN_ALLOWMULTISELECT
+    elif mode == "save":
+        flags |= OFN_OVERWRITEPROMPT
+
+    ofn = OPENFILENAMEW()
+    ofn.lStructSize = ctypes.sizeof(OPENFILENAMEW)
+    ofn.hwndOwner = hwnd_owner or None
+    ofn.lpstrFilter = ctypes.addressof(filter_buf)
+    ofn.nFilterIndex = 1
+    ofn.lpstrFile = ctypes.addressof(file_buf)
+    ofn.nMaxFile = buf_size
+    ofn.lpstrInitialDir = init_dir_buf.value if init_dir_buf is not None else None
+    ofn.lpstrTitle = title_buf.value if title_buf is not None else None
+    ofn.Flags = flags
+    ofn.lpstrDefExt = def_ext_buf.value if def_ext_buf is not None else None
+
+    comdlg32 = ctypes.WinDLL("comdlg32", use_last_error=True)
+    comdlg32.GetOpenFileNameW.argtypes = [ctypes.POINTER(OPENFILENAMEW)]
+    comdlg32.GetOpenFileNameW.restype = wintypes.BOOL
+    comdlg32.GetSaveFileNameW.argtypes = [ctypes.POINTER(OPENFILENAMEW)]
+    comdlg32.GetSaveFileNameW.restype = wintypes.BOOL
+    comdlg32.CommDlgExtendedError.argtypes = []
+    comdlg32.CommDlgExtendedError.restype = wintypes.DWORD
+
+    if mode == "save":
+        ok = bool(comdlg32.GetSaveFileNameW(ctypes.byref(ofn)))
+    else:
+        ok = bool(comdlg32.GetOpenFileNameW(ctypes.byref(ofn)))
+
+    if not ok:
+        err = int(comdlg32.CommDlgExtendedError())
+        if err == 0:
+            return {"ok": True, "canceled": True, "path": "", "paths": []}
+        raise RuntimeError(f"打开系统文件对话框失败（错误码 0x{err:04X}）。")
+
+    if mode == "files":
+        paths = _parse_ofn_multiselect_buffer(file_buf[:buf_size])
+    else:
+        single = file_buf.value.strip()
+        paths = [single] if single else []
+    return {
+        "ok": True,
+        "canceled": not paths,
+        "path": paths[0] if paths else "",
+        "paths": paths,
+    }
+
+
+def _guid_from_string(text: str) -> ctypes.Structure:
+    import uuid
+
+    class GUID(ctypes.Structure):
+        _fields_ = [
+            ("Data1", ctypes.c_uint32),
+            ("Data2", ctypes.c_uint16),
+            ("Data3", ctypes.c_uint16),
+            ("Data4", ctypes.c_ubyte * 8),
+        ]
+
+    parsed = uuid.UUID(text)
+    raw = parsed.bytes_le
+    guid = GUID()
+    ctypes.memmove(ctypes.byref(guid), raw, 16)
+    return guid
+
+
+def _com_vtable_call(obj_ptr: Any, index: int, restype: Any, argtypes: list[Any], *args: Any) -> Any:
+    vtable = ctypes.cast(obj_ptr, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))).contents
+    fn_type = ctypes.WINFUNCTYPE(restype, ctypes.c_void_p, *argtypes)
+    fn = fn_type(vtable[index])
+    return fn(obj_ptr, *args)
+
+
+def _run_folder_dialog_com(hwnd_owner: Any, title: str, initial_dir: str) -> dict[str, Any]:
+    ole32 = ctypes.WinDLL("ole32", use_last_error=True)
+    shell32 = ctypes.WinDLL("shell32", use_last_error=True)
+
+    clsid = _guid_from_string("{DC1C5A9C-E88A-4dde-A5A1-60F82A20AEF7}")
+    iid_dialog = _guid_from_string("{d57c7288-d4ad-4768-be02-9d969532d960}")
+    iid_item = _guid_from_string("{43826d1e-e718-42ee-bc55-a1e261c37bfe}")
+
+    dialog_ptr = ctypes.c_void_p()
+    ole32.CoCreateInstance.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_uint32,
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    ole32.CoCreateInstance.restype = ctypes.c_int32
+    ole32.CoTaskMemFree.argtypes = [ctypes.c_void_p]
+    ole32.CoTaskMemFree.restype = None
+
+    hr = int(
+        ole32.CoCreateInstance(
+            ctypes.byref(clsid),
+            None,
+            CLSCTX_INPROC_SERVER,
+            ctypes.byref(iid_dialog),
+            ctypes.byref(dialog_ptr),
+        )
+    )
+    if hr < 0 or not dialog_ptr.value:
+        raise RuntimeError(f"CoCreateInstance(IFileOpenDialog) failed: 0x{hr & 0xFFFFFFFF:08X}")
+
+    item_ptr = ctypes.c_void_p()
+    init_item_ptr = ctypes.c_void_p()
+    name_ptr = ctypes.c_void_p()
+    try:
+        opts = ctypes.c_uint32(0)
+        # GetOptions (vtable index 10)
+        hr_opts = int(_com_vtable_call(dialog_ptr, 10, ctypes.c_int32, [ctypes.POINTER(ctypes.c_uint32)], ctypes.byref(opts)))
+        new_opts = (opts.value if hr_opts >= 0 else 0) | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR
+        # SetOptions (vtable index 9)
+        _com_vtable_call(dialog_ptr, 9, ctypes.c_int32, [ctypes.c_uint32], new_opts)
+        if title:
+            # SetTitle (vtable index 17)
+            _com_vtable_call(dialog_ptr, 17, ctypes.c_int32, [ctypes.c_wchar_p], str(title))
+        init_dir_str = str(initial_dir or "").strip()
+        if init_dir_str:
+            init_candidate = Path(init_dir_str).expanduser()
+            if init_candidate.is_file():
+                init_candidate = init_candidate.parent
+            if init_candidate.is_dir():
+                shell32.SHCreateItemFromParsingName.argtypes = [
+                    ctypes.c_wchar_p,
+                    ctypes.c_void_p,
+                    ctypes.c_void_p,
+                    ctypes.POINTER(ctypes.c_void_p),
+                ]
+                shell32.SHCreateItemFromParsingName.restype = ctypes.c_int32
+                hr_init = int(
+                    shell32.SHCreateItemFromParsingName(
+                        str(init_candidate),
+                        None,
+                        ctypes.byref(iid_item),
+                        ctypes.byref(init_item_ptr),
+                    )
+                )
+                if hr_init >= 0 and init_item_ptr.value:
+                    # SetFolder (vtable index 12)
+                    _com_vtable_call(dialog_ptr, 12, ctypes.c_int32, [ctypes.c_void_p], init_item_ptr)
+
+        # Show (vtable index 3)
+        hr_show = int(_com_vtable_call(dialog_ptr, 3, ctypes.c_int32, [ctypes.c_void_p], hwnd_owner or None))
+        if hr_show < 0:
+            if (hr_show & 0xFFFFFFFF) == HRESULT_CANCELLED:
+                return {"ok": True, "canceled": True, "path": "", "paths": []}
+            raise RuntimeError(f"IFileOpenDialog.Show failed: 0x{hr_show & 0xFFFFFFFF:08X}")
+
+        # GetResult (vtable index 20)
+        hr_res = int(_com_vtable_call(dialog_ptr, 20, ctypes.c_int32, [ctypes.POINTER(ctypes.c_void_p)], ctypes.byref(item_ptr)))
+        if hr_res < 0 or not item_ptr.value:
+            return {"ok": True, "canceled": True, "path": "", "paths": []}
+
+        # IShellItem::GetDisplayName (vtable index 5)
+        hr_name = int(
+            _com_vtable_call(
+                item_ptr,
+                5,
+                ctypes.c_int32,
+                [ctypes.c_uint32, ctypes.POINTER(ctypes.c_void_p)],
+                SIGDN_FILESYSPATH,
+                ctypes.byref(name_ptr),
+            )
+        )
+        if hr_name < 0 or not name_ptr.value:
+            raise RuntimeError(f"IShellItem.GetDisplayName failed: 0x{hr_name & 0xFFFFFFFF:08X}")
+        selected = ctypes.wstring_at(name_ptr.value).strip()
+        return {
+            "ok": True,
+            "canceled": not selected,
+            "path": selected,
+            "paths": [selected] if selected else [],
+        }
+    finally:
+        if name_ptr.value:
+            ole32.CoTaskMemFree(name_ptr)
+        if item_ptr.value:
+            _com_vtable_call(item_ptr, 2, ctypes.c_uint32, [])
+        if init_item_ptr.value:
+            _com_vtable_call(init_item_ptr, 2, ctypes.c_uint32, [])
+        if dialog_ptr.value:
+            _com_vtable_call(dialog_ptr, 2, ctypes.c_uint32, [])
+
+
+def _run_folder_dialog_legacy(hwnd_owner: Any, title: str) -> dict[str, Any]:
+    from ctypes import wintypes
+
+    class BROWSEINFOW(ctypes.Structure):
+        _fields_ = [
+            ("hwndOwner", wintypes.HWND),
+            ("pidlRoot", ctypes.c_void_p),
+            ("pszDisplayName", ctypes.c_void_p),
+            ("lpszTitle", wintypes.LPCWSTR),
+            ("ulFlags", wintypes.UINT),
+            ("lpfn", ctypes.c_void_p),
+            ("lParam", wintypes.LPARAM),
+            ("iImage", ctypes.c_int),
+        ]
+
+    shell32 = ctypes.WinDLL("shell32", use_last_error=True)
+    ole32 = ctypes.WinDLL("ole32", use_last_error=True)
+    shell32.SHBrowseForFolderW.argtypes = [ctypes.POINTER(BROWSEINFOW)]
+    shell32.SHBrowseForFolderW.restype = ctypes.c_void_p
+    shell32.SHGetPathFromIDListW.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    shell32.SHGetPathFromIDListW.restype = wintypes.BOOL
+    ole32.CoTaskMemFree.argtypes = [ctypes.c_void_p]
+    ole32.CoTaskMemFree.restype = None
+
+    display_buf = ctypes.create_unicode_buffer(1024)
+    bi = BROWSEINFOW()
+    bi.hwndOwner = hwnd_owner or None
+    bi.pszDisplayName = ctypes.addressof(display_buf)
+    bi.lpszTitle = str(title or "请选择文件夹")
+    bi.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE
+
+    pidl = shell32.SHBrowseForFolderW(ctypes.byref(bi))
+    if not pidl:
+        return {"ok": True, "canceled": True, "path": "", "paths": []}
+    try:
+        path_buf = ctypes.create_unicode_buffer(32768)
+        ok = bool(shell32.SHGetPathFromIDListW(pidl, ctypes.addressof(path_buf)))
+        selected = path_buf.value.strip() if ok else ""
+        return {
+            "ok": True,
+            "canceled": not selected,
+            "path": selected,
+            "paths": [selected] if selected else [],
+        }
+    finally:
+        ole32.CoTaskMemFree(pidl)
+
+
+def pick_path(
+    mode: str = "file",
+    *,
+    title: str = "",
+    initial_dir: str = "",
+    filters: list[tuple[str, str]] | None = None,
+    default_name: str = "",
+    default_ext: str = "",
+) -> dict[str, Any]:
+    """弹出 Windows 原生文件/目录/保存资源管理器对话框，返回选中的真实路径。"""
+    normalized_mode = str(mode or "file").strip().lower()
+    if normalized_mode not in _VALID_PICK_MODES:
+        raise ValueError(f"不支持的对话框模式：{mode!r}（可选：{sorted(_VALID_PICK_MODES)}）")
+    if not _is_windows():
+        raise RuntimeError("原生文件选择对话框仅支持 Windows。")
+
+    outcome: dict[str, Any] = {}
+    error_holder: list[BaseException] = []
+
+    def _worker() -> None:
+        ole32 = ctypes.WinDLL("ole32", use_last_error=True)
+        ole32.CoInitializeEx.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+        ole32.CoInitializeEx.restype = ctypes.c_int32
+        ole32.CoUninitialize.argtypes = []
+        ole32.CoUninitialize.restype = None
+
+        hr_com = int(ole32.CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE))
+        need_uninit = hr_com in (S_OK, S_FALSE)
+        try:
+            user32 = ctypes.WinDLL("user32", use_last_error=True)
+            user32.GetForegroundWindow.argtypes = []
+            user32.GetForegroundWindow.restype = ctypes.c_void_p
+            hwnd_owner = user32.GetForegroundWindow()
+
+            if normalized_mode == "folder":
+                try:
+                    result = _run_folder_dialog_com(hwnd_owner, title, initial_dir)
+                except Exception as exc:
+                    LOGGER.warning("IFileOpenDialog 失败，回退至 SHBrowseForFolderW：%s", exc)
+                    result = _run_folder_dialog_legacy(hwnd_owner, title)
+            else:
+                result = _run_common_file_dialog(
+                    normalized_mode,
+                    hwnd_owner,
+                    title,
+                    initial_dir,
+                    filters,
+                    default_name,
+                    default_ext,
+                )
+            outcome.update(result)
+        except BaseException as exc:  # pragma: no cover - GUI 线程异常回传
+            error_holder.append(exc)
+        finally:
+            if need_uninit:
+                ole32.CoUninitialize()
+
+    thread = threading.Thread(target=_worker, name="zhproof-file-picker", daemon=True)
+    thread.start()
+    thread.join()
+    if error_holder:
+        raise error_holder[0]
+    return outcome

@@ -3,7 +3,7 @@
 ; 本文件必须保持 UTF-8 带 BOM 保存，避免中文消息乱码。
 
 #ifndef AppVersion
-#define AppVersion "0.5.4"
+#define AppVersion "0.5.4-beta2"
 #endif
 
 [Setup]

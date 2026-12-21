@@ -101,6 +101,7 @@ hiddenimports = [
     # zhproof.review
     "zhproof.review",
     "zhproof.review.common",
+    "zhproof.review.custom_rules",
     "zhproof.review.profiles",
     "zhproof.review.general_agent",
     "zhproof.review.stats_verifier",

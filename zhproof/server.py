@@ -20,9 +20,11 @@ from .ai.config import (
     delete_provider,
     get_embedding_config,
     get_provider,
+    get_review_config,
     load_config,
     save_config,
     update_embedding_config,
+    update_review_config,
     upsert_provider,
 )
 from .ai.presets import collect_env_status, list_provider_presets
@@ -35,6 +37,7 @@ from .ai.prompt_store import (
 )
 from .ai.providers import OpenAIEmbeddingClient, ProviderError, build_provider
 from .ai.types import Block
+from .desktop.win_utils import pick_path
 from .dictionaries import DictionaryStore
 from .engine import ProofreadEngine
 from .rag.store import RAGStore
@@ -43,6 +46,11 @@ from .review import (
     list_review_profiles,
     normalize_doc_type,
     normalize_review_mode,
+)
+from .review.custom_rules import (
+    TEMPLATE_FILENAME,
+    load_custom_review_rules,
+    load_review_rules_template,
 )
 
 LOGGER = logging.getLogger("zhproof.server")
@@ -57,6 +65,8 @@ CAPABILITIES = [
     "provider_presets",
     "list_models",
     "general_review",
+    "custom_review_rules",
+    "native_path_picker",
 ]
 THINKING_OPTION_KEYS = ("thinking_mode", "reasoning_effort", "thinking_dialect")
 
@@ -268,6 +278,30 @@ class ZhProofRequestHandler(BaseHTTPRequestHandler):
             except Exception as exc:
                 self._handle_post_exception(exc)
             return
+        if path == "/review/config":
+            if not self._authorized():
+                return
+            try:
+                data, _warnings = load_config(self.zh_server.config_path)
+                self._send_json(200, self._review_response(data))
+            except Exception as exc:
+                self._handle_post_exception(exc)
+            return
+        if path == "/review/rules/template":
+            if not self._authorized():
+                return
+            try:
+                self._send_json(
+                    200,
+                    {
+                        "ok": True,
+                        "filename": TEMPLATE_FILENAME,
+                        "content": load_review_rules_template(),
+                    },
+                )
+            except Exception as exc:
+                self._handle_post_exception(exc)
+            return
         if path == "/review/modes":
             if not self._authorized():
                 return
@@ -324,10 +358,15 @@ class ZhProofRequestHandler(BaseHTTPRequestHandler):
                         "GET /embedding/config",
                         "POST /embedding/save",
                         "POST /embedding/test",
+                        "GET /review/config",
+                        "POST /review/config",
+                        "GET /review/rules/template",
+                        "POST /review/rules/export-template",
                         "GET /review/modes",
                         "POST /review/stream",
                         "POST /review/general/stream",
                         "POST /review/export-comments",
+                        "POST /system/pick-path",
                         "GET /kb",
                         "POST /kb/create",
                         "POST /kb/delete",
@@ -403,6 +442,12 @@ class ZhProofRequestHandler(BaseHTTPRequestHandler):
                 self._handle_kb_reindex(payload)
             elif path == "/docx/extract":
                 self._handle_docx_extract(payload)
+            elif path == "/system/pick-path":
+                self._handle_pick_path(payload)
+            elif path == "/review/config":
+                self._handle_review_config(payload)
+            elif path == "/review/rules/export-template":
+                self._handle_review_export_template(payload)
             elif path == "/review/general/stream":
                 self._handle_general_stream(payload)
             elif path == "/review/stream":
@@ -1035,6 +1080,102 @@ class ZhProofRequestHandler(BaseHTTPRequestHandler):
         payload_out["ok"] = True
         self._send_json(200, payload_out)
 
+    # ---------- system path picker & review rules ----------
+    @staticmethod
+    def _normalize_picker_filters(raw_filters: Any) -> list[tuple[str, str]] | None:
+        if raw_filters is None:
+            return None
+        if not isinstance(raw_filters, list):
+            raise PipelineError("filters 必须是数组")
+        pairs: list[tuple[str, str]] = []
+        for entry in raw_filters:
+            if isinstance(entry, dict):
+                label = str(entry.get("label") or entry.get("name") or "").strip()
+                pattern = str(entry.get("pattern") or entry.get("ext") or "").strip()
+            elif isinstance(entry, (list, tuple)) and len(entry) == 2:
+                label = str(entry[0] or "").strip()
+                pattern = str(entry[1] or "").strip()
+            else:
+                continue
+            if label and pattern:
+                pairs.append((label, pattern))
+        return pairs or None
+
+    def _handle_pick_path(self, payload: dict[str, Any]) -> None:
+        mode = str(payload.get("mode") or "file").strip().lower()
+        if mode not in {"file", "files", "folder", "save"}:
+            raise PipelineError(f"不支持的选择模式：{mode}（可选：file / files / folder / save）")
+        title = str(payload.get("title") or "").strip()
+        initial_dir = str(payload.get("initial_dir") or "").strip()
+        default_name = str(payload.get("default_name") or "").strip()
+        default_ext = str(payload.get("default_ext") or "").strip()
+        filters = self._normalize_picker_filters(payload.get("filters"))
+        result = pick_path(
+            mode,
+            title=title,
+            initial_dir=initial_dir,
+            filters=filters,
+            default_name=default_name,
+            default_ext=default_ext,
+        )
+        self._send_json(200, result)
+
+    def _review_response(self, data: dict[str, Any]) -> dict[str, Any]:
+        review = get_review_config(data)
+        custom = load_custom_review_rules(str(review.get("custom_rules_path") or ""))
+        return {
+            "ok": True,
+            "review": review,
+            "custom_rules": {
+                "source": custom.get("source", "builtin"),
+                "found": bool(custom.get("found")),
+                "path": custom.get("path", ""),
+                "files": list(custom.get("files") or []),
+                "warnings": list(custom.get("warnings") or []),
+            },
+        }
+
+    def _handle_review_config(self, payload: dict[str, Any]) -> None:
+        updates: dict[str, Any] = {}
+        if "custom_rules_path" in payload:
+            value = payload.get("custom_rules_path", "")
+            if not isinstance(value, str):
+                raise ConfigError("custom_rules_path 必须是字符串")
+            updates["custom_rules_path"] = value.strip()
+        data, _ = load_config(self.zh_server.config_path)
+        if updates:
+            data = update_review_config(data, updates)
+            save_config(data, self.zh_server.config_path)
+            data, _warnings = load_config(self.zh_server.config_path)
+        self._send_json(200, self._review_response(data))
+
+    def _handle_review_export_template(self, payload: dict[str, Any]) -> None:
+        output_path = payload.get("output_path", "")
+        if output_path is not None and not isinstance(output_path, str):
+            raise PipelineError("output_path 必须是字符串")
+        target_text = str(output_path or "").strip()
+        if not target_text:
+            picked = pick_path(
+                "save",
+                title="导出通用审校规则模板",
+                default_name=TEMPLATE_FILENAME,
+                default_ext="md",
+                filters=[
+                    ("Markdown 规则文件 (*.md)", "*.md"),
+                    ("文本文件 (*.txt)", "*.txt"),
+                ],
+            )
+            if picked.get("canceled") or not picked.get("path"):
+                self._send_json(200, {"ok": True, "canceled": True, "path": ""})
+                return
+            target_text = str(picked["path"]).strip()
+        target = Path(target_text).expanduser()
+        if target.suffix.lower() not in {".md", ".markdown", ".txt"}:
+            target = target.with_suffix(".md")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(load_review_rules_template(), encoding="utf-8")
+        self._send_json(200, {"ok": True, "canceled": False, "path": str(target)})
+
     # ---------- general review ----------
     def _handle_review_stream(self, payload: dict[str, Any]) -> None:
         raw_mode = payload.get("mode") if "mode" in payload else payload.get("review_mode")
@@ -1052,23 +1193,33 @@ class ZhProofRequestHandler(BaseHTTPRequestHandler):
         )
 
     @staticmethod
-    def _create_general_agent(doc_type: str) -> Any:
-        """创建通用审稿 Agent；兼容构造器是否接受 doc_type 的两种签名。"""
+    def _create_general_agent(doc_type: str, custom_rules_path: str = "") -> Any:
+        """创建通用审稿 Agent；兼容测试中简化构造器签名。"""
+        kwargs: dict[str, Any] = {}
         try:
             parameters = inspect.signature(GeneralScientificReviewAgent).parameters.values()
-            accepts_doc_type = any(
-                param.name == "doc_type" or param.kind == inspect.Parameter.VAR_KEYWORD
-                for param in parameters
-            )
+            has_var_kw = any(param.kind == inspect.Parameter.VAR_KEYWORD for param in parameters)
+            names = {param.name for param in parameters}
         except (TypeError, ValueError):  # pragma: no cover - 非常规可调用对象兜底
-            accepts_doc_type = False
-        if accepts_doc_type:
-            return GeneralScientificReviewAgent(doc_type=doc_type)
-        return GeneralScientificReviewAgent()
+            has_var_kw = False
+            names = set()
+        if has_var_kw or "doc_type" in names:
+            kwargs["doc_type"] = doc_type
+        if has_var_kw or "custom_rules_path" in names:
+            kwargs["custom_rules_path"] = custom_rules_path
+        return GeneralScientificReviewAgent(**kwargs)
 
     def _handle_general_stream(self, payload: dict[str, Any]) -> None:
-        _data, config_warnings = load_config(self.zh_server.config_path)
+        data, config_warnings = load_config(self.zh_server.config_path)
         provider = build_provider(self._provider_from_payload(payload))
+        override_rules = payload.get("custom_rules_path")
+        if override_rules is not None and not isinstance(override_rules, str):
+            raise PipelineError("custom_rules_path 必须是字符串")
+        custom_rules_path = (
+            override_rules.strip()
+            if isinstance(override_rules, str) and override_rules.strip()
+            else str(get_review_config(data).get("custom_rules_path") or "")
+        )
 
         docx_path = payload.get("docx_path")
         if docx_path is not None and not isinstance(docx_path, str):
@@ -1109,7 +1260,7 @@ class ZhProofRequestHandler(BaseHTTPRequestHandler):
         self._sse_active = True
         self._start_sse()
         try:
-            agent = self._create_general_agent(doc_type)
+            agent = self._create_general_agent(doc_type, custom_rules_path=custom_rules_path)
             result = agent.review(
                 provider,
                 docx_path=docx_path,

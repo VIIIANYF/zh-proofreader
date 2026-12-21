@@ -1520,6 +1520,7 @@ GENERAL_RESULT_KEYS = {
     "summary",
     "revisions",
     "source_mode",
+    "meta",
     "reasoning",
     "warnings",
 }

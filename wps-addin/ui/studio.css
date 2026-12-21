@@ -69,7 +69,8 @@ body.studio-page {
     font-weight: 600;
     color: var(--muted);
     letter-spacing: 0.3px;
-    padding: 10px 8px 4px;
+    padding: 10px 10px 4px;
+    text-align: left;
 }
 
 .studio-nav-group:first-child {
@@ -79,6 +80,7 @@ body.studio-page {
 .studio-nav-item {
     display: flex;
     align-items: center;
+    justify-content: flex-start;
     gap: 8px;
     width: 100%;
     padding: 7px 10px;
@@ -89,8 +91,16 @@ body.studio-page {
     font-size: 12.5px;
     font-weight: 500;
     text-align: left;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
     cursor: pointer;
     transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+
+.studio-nav-item .zp-icon {
+    flex: 0 0 16px;
+    width: 16px;
 }
 
 .studio-nav-item:hover {
@@ -170,6 +180,40 @@ body.studio-page {
 
 .studio-section .field-row > label {
     width: 86px;
+}
+
+.path-field-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    margin-bottom: 8px;
+}
+
+.path-field-row > label {
+    flex: 0 0 86px;
+    font-size: 12px;
+    color: var(--muted);
+    padding-top: 6px;
+}
+
+.path-field-control {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.path-field-control input,
+.path-field-control textarea {
+    width: 100%;
+}
+
+.path-actions-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
 }
 
 .studio-section #presetCustomPrompt {

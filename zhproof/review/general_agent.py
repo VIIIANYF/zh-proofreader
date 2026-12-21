@@ -37,6 +37,7 @@ from .common import (
     build_document_coverage,
     run_document_consistency_checks,
 )
+from .custom_rules import load_custom_review_rules
 from .profiles import (
     GENERAL_CATEGORIES,
     GENERAL_DOC_TYPES,
@@ -228,10 +229,21 @@ def _source_mode_note(source_mode: str) -> str:
     )
 
 
+def _build_custom_rules_block(rules_text: str, *, heading: str) -> str:
+    text = str(rules_text or "").strip()
+    if not text:
+        return ""
+    return (
+        f"\n\n【{heading}（须遵守只读批注、5 个固定类别与严格 JSON 协议）】\n"
+        f"{text}"
+    )
+
+
 def _stage1_messages(
     markdown_view: str,
     doc_type: str = "academic_paper",
     source_mode: str = "docx_accepted",
+    custom_rules_text: str = "",
 ) -> list[dict[str, str]]:
     """阶段 1 提示词：通读全文，产出复算/检索计划与初步发现。"""
     active_doc_type = normalize_doc_type(doc_type)
@@ -259,6 +271,7 @@ def _stage1_messages(
         "不输出纯错别字、标点或排版微调（属于文字校对职责）；不虚构外部文献事实。\n"
         f"- {_PROMPT_INJECTION_GUARD}\n\n"
         f"【source_mode】{source_mode}\n{source_note}"
+        + _build_custom_rules_block(custom_rules_text, heading="用户自定义补充审校规则")
     )
 
     user = (
@@ -290,6 +303,7 @@ def _stage3_messages(
     doc_type: str = "academic_paper",
     verification_report_json: str = "{}",
     draft_findings_json: str = "[]",
+    custom_style_text: str = "",
 ) -> list[dict[str, str]]:
     """阶段 3 提示词：依据确定性核验报告合成最终意见与结构化批注。"""
     active_doc_type = normalize_doc_type(doc_type)
@@ -326,6 +340,7 @@ def _stage3_messages(
         f"- {_PROMPT_INJECTION_GUARD}\n"
         "- 所有输出仅为只读审校批注：每条 comment 对象必须 fixable=false、comment_only=true，"
         "不得输出替换文本、改写稿或改字指令。"
+        + _build_custom_rules_block(custom_style_text, heading="用户自定义审校与批注风格补充")
     )
 
     user = (
@@ -672,11 +687,17 @@ def _parse_general_final_response(
 
 
 class GeneralScientificReviewAgent:
-    """通用科学性审稿 Agent（只读批注，不改写正文，内置通用规则）。"""
+    """通用科学性审稿 Agent（只读批注，不改写正文，内置通用规则，支持自定义补充规则）。"""
 
-    def __init__(self, doc_type: str = "academic_paper") -> None:
+    def __init__(
+        self,
+        doc_type: str = "academic_paper",
+        *,
+        custom_rules_path: str | Path | None = None,
+    ) -> None:
         self.profile = get_review_profile("general")
         self.doc_type = normalize_doc_type(doc_type)
+        self.custom_rules_path = str(custom_rules_path or "").strip()
 
     # ---------- 提取 ----------
     @staticmethod
@@ -704,6 +725,7 @@ class GeneralScientificReviewAgent:
         blocks: list[dict[str, Any]] | None = None,
         tables: list[dict[str, Any]] | None = None,
         doc_type: str | None = None,
+        custom_rules_path: str | Path | None = None,
         overrides: dict[str, Any] | None = None,
         on_event: Callable[[str, dict[str, Any]], None] | None = None,
     ) -> dict[str, Any]:
@@ -729,6 +751,17 @@ class GeneralScientificReviewAgent:
         active_doc_type = normalize_doc_type(
             doc_type if doc_type is not None else self.doc_type
         )
+        effective_rules_path = (
+            self.custom_rules_path
+            if custom_rules_path is None
+            else str(custom_rules_path or "").strip()
+        )
+        custom_rules = load_custom_review_rules(effective_rules_path)
+        warnings.extend(custom_rules.get("warnings") or [])
+        custom_rules_text = str(custom_rules.get("rules_text") or "")
+        custom_style_text = str(custom_rules.get("comment_style_text") or "")
+        if not custom_style_text and custom_rules_text:
+            custom_style_text = custom_rules_text
 
         def emit(event_name: str, payload: dict[str, Any]) -> None:
             if on_event is None:
@@ -798,7 +831,9 @@ class GeneralScientificReviewAgent:
                 "message": "阶段 1/3：模型审读全文，生成统计复算、全文检索与一致性核验计划…",
             },
         )
-        messages1 = _stage1_messages(markdown_view, active_doc_type, source_mode)
+        messages1 = _stage1_messages(
+            markdown_view, active_doc_type, source_mode, custom_rules_text
+        )
         meta1: dict[str, Any] = {}
         response1, reasoning1 = _call_provider(
             provider,
@@ -899,7 +934,11 @@ class GeneralScientificReviewAgent:
             draft_findings, ensure_ascii=False, indent=2, default=str
         )
         messages3 = _stage3_messages(
-            markdown_view, active_doc_type, verification_report_json, draft_findings_json
+            markdown_view,
+            active_doc_type,
+            verification_report_json,
+            draft_findings_json,
+            custom_style_text,
         )
         meta3: dict[str, Any] = {}
         response3, reasoning3 = _call_provider(
@@ -964,6 +1003,11 @@ class GeneralScientificReviewAgent:
             "summary": summary,
             "revisions": revisions,
             "source_mode": source_mode,
+            "meta": {
+                "rules_source": str(custom_rules.get("source") or "builtin"),
+                "rules_path": str(custom_rules.get("path") or ""),
+                "rules_files": list(custom_rules.get("files") or []),
+            },
             "reasoning": "\n\n".join(p for p in (reasoning1, reasoning3) if p),
             "warnings": warnings,
         }

@@ -66,6 +66,7 @@ BUILTIN_CONFIG: dict[str, Any] = {
         "use_active_provider_auth": False,
         "headers": {},
     },
+    "review": {"custom_rules_path": ""},
     "server": {"host": "127.0.0.1", "port": 8765, "token": ""},
 }
 
@@ -161,11 +162,15 @@ def validate_config(raw: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
             warnings.append(f"active_provider 不存在，已切换为 {active}")
     data["active_provider"] = active
     data.setdefault("version", 1)
-    # 旧版配置可能没有 embedding 段：静默补齐默认值，不产生警告。
+    # 旧版配置可能没有 embedding/review 段：静默补齐默认值，不产生警告。
     embedding = copy.deepcopy(BUILTIN_CONFIG["embedding"])
     if isinstance(data.get("embedding"), dict):
         embedding.update(copy.deepcopy(data["embedding"]))
     data["embedding"] = embedding
+    review = copy.deepcopy(BUILTIN_CONFIG["review"])
+    if isinstance(data.get("review"), dict):
+        review.update(copy.deepcopy(data["review"]))
+    data["review"] = review
     return data, warnings
 
 
@@ -301,5 +306,26 @@ def update_embedding_config(data: dict[str, Any], emb: dict[str, Any]) -> dict[s
     if isinstance(emb, dict):
         merged.update(copy.deepcopy(emb))
     result["embedding"] = merged
+    return result
+
+
+def get_review_config(data: dict[str, Any]) -> dict[str, Any]:
+    """返回合并默认值后的 review 配置。"""
+    defaults = copy.deepcopy(BUILTIN_CONFIG["review"])
+    raw = data.get("review") if isinstance(data, dict) else None
+    if isinstance(raw, dict):
+        defaults.update(copy.deepcopy(raw))
+    return defaults
+
+
+def update_review_config(data: dict[str, Any], review: dict[str, Any]) -> dict[str, Any]:
+    """不改动入参，返回更新 review 配置后的新配置。"""
+    result = copy.deepcopy(data)
+    merged = copy.deepcopy(BUILTIN_CONFIG["review"])
+    if isinstance(result.get("review"), dict):
+        merged.update(copy.deepcopy(result["review"]))
+    if isinstance(review, dict):
+        merged.update(copy.deepcopy(review))
+    result["review"] = merged
     return result
 

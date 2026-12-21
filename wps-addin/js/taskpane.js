@@ -5,7 +5,7 @@
     var wps = window.ZhProofWps || {};
     var icons = window.ZhProofIcons || {};
 
-    var PANEL_VERSION = "0.5.4";
+    var PANEL_VERSION = "0.5.4-beta2";
     var IS_STUDIO = Boolean(document.body && document.body.getAttribute("data-page") === "studio");
     var SYNC_REV_KEY = "zhproof.sync_rev";
     var STUDIO_SECTIONS = ["prompts", "kb", "providers", "embedding", "service", "review"];
@@ -68,6 +68,9 @@
         scienceBlocks: [],
         scienceBusy: false,
         scienceAbort: null,
+        review: { custom_rules_path: "" },
+        customRules: null,
+        reviewConfigLoaded: false,
         wpsBusy: false,
         _lastRevisionBadgeCount: null,
         _lastSyncRev: "",
@@ -641,6 +644,7 @@
             ];
             if (IS_STUDIO) {
                 loaders.push(soft(loadEmbeddingConfig()));
+                loaders.push(soft(loadReviewConfig()));
             }
             return Promise.all(loaders).then(function () {
                 if (!IS_STUDIO) {
@@ -716,6 +720,8 @@
             soft(loadKbs());
         } else if (target === "embedding" && !state.embeddingResolved) {
             soft(loadEmbeddingConfig());
+        } else if (target === "review" && !state.reviewConfigLoaded) {
+            soft(loadReviewConfig());
         }
     }
 
@@ -2800,27 +2806,79 @@
         });
     }
 
+    function pickLocalPath(options) {
+        return apiRequest("/system/pick-path", {
+            method: "POST",
+            body: options || { mode: "file" }
+        }).then(function (data) {
+            return {
+                canceled: Boolean(data && data.canceled),
+                path: String((data && data.path) || ""),
+                paths: Array.isArray(data && data.paths) ? data.paths.filter(Boolean) : []
+            };
+        });
+    }
+
+    function parsePathLines(raw) {
+        return String(raw || "")
+            .split(/\r?\n/)
+            .map(function (line) {
+                return line.trim().replace(/^"(.*)"$/, "$1").trim();
+            })
+            .filter(Boolean);
+    }
+
+    function browseKbFiles() {
+        pickLocalPath({
+            mode: "files",
+            title: "选择要导入知识库的文件",
+            filters: [
+                ["知识库文档 (*.docx;*.pdf;*.txt;*.md)", "*.docx;*.pdf;*.txt;*.md;*.markdown"],
+                ["Word 文档 (*.docx)", "*.docx"],
+                ["PDF 文档 (*.pdf)", "*.pdf"],
+                ["Markdown / 文本 (*.md;*.txt)", "*.md;*.markdown;*.txt"],
+                ["所有文件 (*.*)", "*.*"]
+            ]
+        }).then(function (result) {
+            if (result.canceled || !result.paths.length) {
+                return;
+            }
+            var input = $("kbImportPath");
+            if (input) {
+                input.value = result.paths.join("\n");
+            }
+            var count = result.paths.length;
+            setStatus("已选择 " + count + " 个文件，请点击「导入文件」确认导入。", "info");
+            toast("已填入 " + count + " 个文件", "info");
+        }).catch(function (error) {
+            setStatus("打开文件选择器失败：" + errorMessage(error), "error");
+            toast("无法打开文件选择器", "error");
+        });
+    }
+
     function importKbPath() {
         var kbId = ($("kbImportTarget") && $("kbImportTarget").value) || "";
         if (!kbId) {
             setStatus("请先选择目标知识库（没有知识库时请先创建）。", "error");
             return;
         }
-        var filePath = ($("kbImportPath").value || "").trim();
-        if (!filePath) {
-            setStatus("请填写要导入的本地文件绝对路径。", "error");
-            toast("请填写文件路径", "error");
+        var filePaths = parsePathLines($("kbImportPath") && $("kbImportPath").value);
+        if (!filePaths.length) {
+            setStatus("请先浏览选择或填写要导入的本地文件绝对路径。", "error");
+            toast("请选择或填写文件路径", "error");
             return;
         }
-        if (!/\.(docx|pdf|txt|md|markdown)$/i.test(filePath)) {
-            setStatus("仅支持 .docx / .pdf / .txt / .md 文件。", "error");
-            toast("不支持的文件类型", "error");
-            return;
+        for (var i = 0; i < filePaths.length; i += 1) {
+            if (!/\.(docx|pdf|txt|md|markdown)$/i.test(filePaths[i])) {
+                setStatus("仅支持 .docx / .pdf / .txt / .md 文件：" + filePaths[i], "error");
+                toast("包含不支持的文件类型", "error");
+                return;
+            }
         }
-        setStatus("正在导入文件并建立索引…");
+        setStatus("正在导入 " + filePaths.length + " 个文件并建立索引…");
         apiRequest("/kb/import", {
             method: "POST",
-            body: { kb_id: kbId, paths: [filePath] }
+            body: { kb_id: kbId, paths: filePaths }
         }).then(function (data) {
             var imported = data.imported;
             var detail = Array.isArray(imported)
@@ -2832,7 +2890,9 @@
             if (warnings.length) {
                 showWarnings("warnings", warnings);
             }
-            $("kbImportPath").value = "";
+            if ($("kbImportPath")) {
+                $("kbImportPath").value = "";
+            }
             notifyConfigChanged("kb");
             return soft(loadKbs());
         }).catch(function (error) {
@@ -4598,6 +4658,155 @@
         }
     }
 
+    function customRulesSourceLabel(source) {
+        if (source === "custom_file") {
+            return "已加载自定义规则文件";
+        }
+        if (source === "custom_dir") {
+            return "已加载自定义规则目录";
+        }
+        if (source === "missing") {
+            return "路径无效 · 已回退默认";
+        }
+        return "默认内置规则";
+    }
+
+    function renderCustomReviewRulesStatus() {
+        var pill = $("customReviewRulesStatus");
+        var hint = $("customReviewRulesHint");
+        var info = state.customRules || { source: "builtin", found: false, path: "", files: [], warnings: [] };
+        var source = String(info.source || "builtin");
+        if (pill) {
+            pill.textContent = customRulesSourceLabel(source);
+            if (source === "custom_file" || source === "custom_dir") {
+                pill.className = "pill ok";
+            } else if (source === "missing") {
+                pill.className = "pill warn";
+            } else {
+                pill.className = "pill muted";
+            }
+            pill.title = info.path || "";
+        }
+        if (hint) {
+            var parts = [];
+            if (info.files && info.files.length) {
+                parts.push("已读取：" + info.files.join("、"));
+            }
+            if (info.warnings && info.warnings.length) {
+                parts.push(info.warnings.join("；"));
+            }
+            if (parts.length) {
+                hint.textContent = parts.join(" · ");
+                hint.classList.remove("hidden");
+            } else {
+                hint.textContent = "";
+                hint.classList.add("hidden");
+            }
+        }
+    }
+
+    function loadReviewConfig() {
+        return apiRequest("/review/config").then(function (data) {
+            state.review = data.review || { custom_rules_path: "" };
+            state.customRules = data.custom_rules || { source: "builtin", found: false, path: "", files: [], warnings: [] };
+            state.reviewConfigLoaded = true;
+            if ($("customReviewRulesPath")) {
+                $("customReviewRulesPath").value = state.review.custom_rules_path || "";
+            }
+            renderCustomReviewRulesStatus();
+            return data;
+        });
+    }
+
+    function saveReviewConfig() {
+        var input = $("customReviewRulesPath");
+        var rulesPath = input ? (input.value || "").trim() : "";
+        return apiRequest("/review/config", {
+            method: "POST",
+            body: { custom_rules_path: rulesPath }
+        }).then(function (data) {
+            state.review = data.review || { custom_rules_path: rulesPath };
+            state.customRules = data.custom_rules || { source: "builtin", found: false, path: "", files: [], warnings: [] };
+            state.reviewConfigLoaded = true;
+            renderCustomReviewRulesStatus();
+            notifyConfigChanged("review");
+            var label = customRulesSourceLabel((state.customRules && state.customRules.source) || "builtin");
+            setStatus("审校规则设置已保存（" + label + "）。", state.customRules && state.customRules.source === "missing" ? "warning" : "success");
+            toast("审校规则已保存", "success");
+        }).catch(function (error) {
+            setStatus("保存审校规则失败：" + errorMessage(error), "error");
+            toast("保存失败", "error");
+        });
+    }
+
+    function resetCustomReviewRules() {
+        if ($("customReviewRulesPath")) {
+            $("customReviewRulesPath").value = "";
+        }
+        return saveReviewConfig();
+    }
+
+    function browseReviewRuleFile() {
+        pickLocalPath({
+            mode: "file",
+            title: "选择审校规则文件",
+            filters: [
+                ["审校规则文件 (*.md;*.txt)", "*.md;*.markdown;*.txt"],
+                ["Markdown (*.md)", "*.md;*.markdown"],
+                ["文本文件 (*.txt)", "*.txt"],
+                ["所有文件 (*.*)", "*.*"]
+            ]
+        }).then(function (result) {
+            if (result.canceled || !result.path) {
+                return;
+            }
+            if ($("customReviewRulesPath")) {
+                $("customReviewRulesPath").value = result.path;
+            }
+            setStatus("已选择规则文件，请点击「保存」使其生效。", "info");
+            toast("已填入规则文件", "info");
+        }).catch(function (error) {
+            setStatus("打开文件选择器失败：" + errorMessage(error), "error");
+            toast("无法打开文件选择器", "error");
+        });
+    }
+
+    function browseReviewRuleDir() {
+        pickLocalPath({
+            mode: "folder",
+            title: "选择审校规则目录"
+        }).then(function (result) {
+            if (result.canceled || !result.path) {
+                return;
+            }
+            if ($("customReviewRulesPath")) {
+                $("customReviewRulesPath").value = result.path;
+            }
+            setStatus("已选择规则目录，请点击「保存」使其生效。", "info");
+            toast("已填入规则目录", "info");
+        }).catch(function (error) {
+            setStatus("打开目录选择器失败：" + errorMessage(error), "error");
+            toast("无法打开目录选择器", "error");
+        });
+    }
+
+    function exportReviewRulesTemplate() {
+        apiRequest("/review/rules/export-template", {
+            method: "POST",
+            body: {}
+        }).then(function (data) {
+            if (data && data.canceled) {
+                return;
+            }
+            var saved = String((data && data.path) || "");
+            setStatus("规则模板已导出：" + saved, "success");
+            toast("模板已导出", "success");
+        }).catch(function (error) {
+            setStatus("导出规则模板失败：" + errorMessage(error), "error");
+            toast("导出失败", "error");
+        });
+    }
+
     function readScienceDocTypePref() {
         return readStringPref(SCIENCE_DOC_TYPE_PREF_KEY, SCIENCE_DOC_TYPES, "academic_paper");
     }
@@ -5697,9 +5906,15 @@
             });
         });
         on("btnKbCreate", "click", createKb);
+        on("btnKbBrowseFile", "click", browseKbFiles);
         on("btnKbImportPath", "click", importKbPath);
         on("btnKbImportText", "click", importKbText);
         on("btnKbQuery", "click", queryKb);
+        on("btnBrowseReviewRuleFile", "click", browseReviewRuleFile);
+        on("btnBrowseReviewRuleDir", "click", browseReviewRuleDir);
+        on("btnSaveReviewConfig", "click", saveReviewConfig);
+        on("btnResetReviewRules", "click", resetCustomReviewRules);
+        on("btnExportReviewTemplate", "click", exportReviewRulesTemplate);
 
         // 配置中心左侧导航 & 侧边栏快捷入口
         var studioNavItems = document.querySelectorAll("#studioNav .studio-nav-item");
@@ -5850,7 +6065,7 @@
         if (!state.scanning && !state.scienceBusy && !state.wpsBusy) {
             syncFromStudio();
         }
-        if (!state.connected || document.hidden || state.scanning || state.scienceBusy || state.wpsBusy) {
+        if (document.hidden || state.scanning || state.scienceBusy || state.wpsBusy) {
             return;
         }
         var pending = "";
@@ -5864,13 +6079,15 @@
         } catch (error) {
             return;
         }
-        if (pending === "selection" || pending === "full") {
-            // Ribbon 按钮“校对选中 / 校对全文”：切回文字校对页并立即开始。
+        if (pending === "proof") {
             switchTab("proof");
-            startScan(pending);
+            refreshDocumentInfo();
         } else if (pending === "science") {
             switchTab("science");
             refreshDocumentInfo();
+        } else if ((pending === "selection" || pending === "full") && state.connected) {
+            switchTab("proof");
+            startScan(pending);
         }
     }
 

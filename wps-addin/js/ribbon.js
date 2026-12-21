@@ -1,5 +1,5 @@
 // 任务窗格/功能区共享的入口逻辑。
-var ZHPROOF_TASKPANE_VERSION = "0.5.4";
+var ZHPROOF_TASKPANE_VERSION = "0.5.4-beta2";
 var ZHPROOF_STUDIO_SECTIONS = ["prompts", "kb", "providers", "embedding", "service", "review"];
 
 function OnAddinLoad(ribbonUI) {
@@ -58,6 +58,36 @@ function showZhProofTaskPane() {
     return pane;
 }
 
+function toggleZhProofTaskPane() {
+    var app = window.Application;
+    if (!app) {
+        alert("无法获取 WPS 应用对象。");
+        return null;
+    }
+    var paneId = "";
+    try {
+        paneId = app.PluginStorage.getItem("zhproof_taskpane_id") || "";
+        var loadedVersion = app.PluginStorage.getItem("zhproof_taskpane_version") || "";
+        if (loadedVersion !== ZHPROOF_TASKPANE_VERSION) {
+            paneId = "";
+        }
+    } catch (error) {
+        paneId = "";
+    }
+    if (paneId) {
+        try {
+            var existing = app.GetTaskPane(paneId);
+            if (existing) {
+                existing.Visible = !existing.Visible;
+                return existing;
+            }
+        } catch (error) {
+            // 未找到已有窗格时重新创建。
+        }
+    }
+    return showZhProofTaskPane();
+}
+
 function showZhProofStudio(section) {
     var app = window.Application;
     if (!app) {
@@ -96,6 +126,10 @@ function showZhProofStudio(section) {
 
 function OnAction(control) {
     var id = control && control.Id;
+    if (id === "btnOpenPane") {
+        toggleZhProofTaskPane();
+        return true;
+    }
     if (id === "btnOpenPromptsKb") {
         return showZhProofStudio("prompts");
     }
@@ -103,10 +137,8 @@ function OnAction(control) {
         return showZhProofStudio("providers");
     }
     var pending = "";
-    if (id === "btnProofSelection") {
-        pending = "selection";
-    } else if (id === "btnProofFull") {
-        pending = "full";
+    if (id === "btnProofread") {
+        pending = "proof";
     } else if (id === "btnScienceReview") {
         pending = "science";
     }
@@ -126,9 +158,7 @@ function GetImage(control) {
     switch (id) {
         case "btnOpenPane":
             return "images/open-pane.svg";
-        case "btnProofSelection":
-            return "images/proof-selection.svg";
-        case "btnProofFull":
+        case "btnProofread":
             return "images/proof-full.svg";
         case "btnScienceReview":
             return "images/science-review.svg";

@@ -262,7 +262,7 @@ class ServerV4Tests(unittest.TestCase):
         status, payload = _request(self.base + "/health")
         self.assertEqual(status, 200)
         self.assertTrue(payload["ok"])
-        self.assertEqual(payload["version"], "0.5.4")
+        self.assertEqual(payload["version"], "0.5.4-beta2")
         self.assertEqual(
             payload["capabilities"],
             [
@@ -273,6 +273,8 @@ class ServerV4Tests(unittest.TestCase):
                 "provider_presets",
                 "list_models",
                 "general_review",
+                "custom_review_rules",
+                "native_path_picker",
             ],
         )
         # 既有字段保持不变

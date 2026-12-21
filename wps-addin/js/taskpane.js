@@ -5,7 +5,7 @@
     var wps = window.ZhProofWps || {};
     var icons = window.ZhProofIcons || {};
 
-    var PANEL_VERSION = "0.5.4-beta4";
+    var PANEL_VERSION = "0.5.4";
     var IS_STUDIO = Boolean(document.body && document.body.getAttribute("data-page") === "studio");
     var SYNC_REV_KEY = "zhproof.sync_rev";
     var STUDIO_SECTIONS = ["dictionaries", "prompts", "kb", "providers", "embedding", "service", "review"];

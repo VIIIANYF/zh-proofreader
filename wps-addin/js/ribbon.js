@@ -1,5 +1,5 @@
 // 任务窗格/功能区共享的入口逻辑。
-var ZHPROOF_TASKPANE_VERSION = "0.5.4-beta4";
+var ZHPROOF_TASKPANE_VERSION = "0.5.4";
 var ZHPROOF_STUDIO_SECTIONS = ["dictionaries", "prompts", "kb", "providers", "embedding", "service", "review"];
 
 function OnAddinLoad(ribbonUI) {

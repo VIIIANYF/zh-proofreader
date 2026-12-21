@@ -10,7 +10,9 @@ const root = path.resolve(__dirname, "..");
 const repoRoot = path.resolve(root, "..");
 
 const html = fs.readFileSync(path.join(root, "ui", "taskpane.html"), "utf8");
+const studioHtml = fs.readFileSync(path.join(root, "ui", "studio.html"), "utf8");
 const taskpaneCss = fs.readFileSync(path.join(root, "ui", "taskpane.css"), "utf8");
+const studioCss = fs.readFileSync(path.join(root, "ui", "studio.css"), "utf8");
 const taskpaneJs = fs.readFileSync(path.join(root, "js", "taskpane.js"), "utf8");
 const ribbonXml = fs.readFileSync(path.join(root, "ribbon.xml"), "utf8");
 const ribbonJs = fs.readFileSync(path.join(root, "js", "ribbon.js"), "utf8");
@@ -39,15 +41,21 @@ Object.keys(icons.VENDOR_ICONS).forEach((name) => {
     checkSvgString("VENDOR_ICONS." + name, icons.VENDOR_ICONS[name].svg, false);
 });
 
-// 2) Every data-icon in taskpane.html exists in ICONS.
-const htmlIconMatches = [...html.matchAll(/data-icon="([^"]+)"/g)].map((m) => m[1]);
-assert.ok(htmlIconMatches.length >= 25, "expected rich icon coverage in taskpane.html");
+// 2) Every data-icon in taskpane.html and studio.html exists in ICONS.
+const htmlIconMatches = [
+    ...html.matchAll(/data-icon="([^"]+)"/g),
+    ...studioHtml.matchAll(/data-icon="([^"]+)"/g)
+].map((m) => m[1]);
+assert.ok(htmlIconMatches.length >= 25, "expected rich icon coverage across taskpane.html and studio.html");
 htmlIconMatches.forEach((name) => {
     assert.ok(icons.hasIcon(name), "Missing icon in icons.js for HTML data-icon: " + name);
 });
 
-// 3) Every data-vendor-icon in taskpane.html exists in VENDOR_ICONS.
-const htmlVendorMatches = [...html.matchAll(/data-vendor-icon="([^"]+)"/g)].map((m) => m[1]);
+// 3) Every data-vendor-icon in taskpane.html and studio.html exists in VENDOR_ICONS.
+const htmlVendorMatches = [
+    ...html.matchAll(/data-vendor-icon="([^"]+)"/g),
+    ...studioHtml.matchAll(/data-vendor-icon="([^"]+)"/g)
+].map((m) => m[1]);
 htmlVendorMatches.forEach((name) => {
     assert.ok(
         Object.prototype.hasOwnProperty.call(icons.VENDOR_ICONS, name),
@@ -90,15 +98,36 @@ assert.strictEqual(icons.inferVendorKey({ preset_id: "dsh", type: "openai_compat
 assert.strictEqual(icons.inferVendorKey({ base_url: "https://api.deepseek.com/v1" }), "deepseek");
 assert.strictEqual(icons.inferVendorKey({ base_url: "http://127.0.0.1:9999/v1" }), "custom");
 
-// 7) WPS Ribbon XML + JS + standalone SVG assets.
+// 7) WPS Ribbon XML + JS + standalone SVG assets + ShowDialog behavior.
 const buttonIds = [...ribbonXml.matchAll(/<button[^>]*\bid="([^"]+)"/g)].map((m) => m[1]);
-assert.strictEqual(buttonIds.length, 3, "expected 3 Ribbon buttons");
+assert.strictEqual(buttonIds.length, 6, "expected 6 Ribbon buttons");
 const ribbonButtons = [...ribbonXml.matchAll(/<button[^>]*>/g)].map((m) => m[0]);
 ribbonButtons.forEach((tag) => {
     assert.match(tag, /getImage="GetImage"/, "Ribbon button missing getImage: " + tag);
 });
 
-const sandbox = { window: {} };
+const storageMap = new Map();
+const dialogCalls = [];
+const taskpaneCalls = [];
+const sandbox = {
+    window: {
+        devicePixelRatio: 1.5,
+        screen: { availWidth: 1920, availHeight: 1080 },
+        Application: {
+            PluginStorage: {
+                getItem: (k) => (storageMap.has(k) ? storageMap.get(k) : ""),
+                setItem: (k, v) => storageMap.set(k, String(v))
+            },
+            ShowDialog: (url, title, w, h, isModal) => dialogCalls.push({ url, title, w, h, isModal }),
+            CreateTaskPane: (url) => {
+                taskpaneCalls.push(url);
+                return { ID: "pane-1", Visible: false };
+            },
+            GetTaskPane: () => ({ ID: "pane-1", Visible: false })
+        }
+    },
+    GetUrlPath: () => "file:///addin"
+};
 vm.runInNewContext(ribbonJs, sandbox);
 assert.strictEqual(typeof sandbox.GetImage, "function", "ribbon.js must define GetImage");
 buttonIds.forEach((id) => {
@@ -109,20 +138,43 @@ buttonIds.forEach((id) => {
     checkSvgString(relPath, svgContent, true);
 });
 
+sandbox.OnAction({ Id: "btnOpenPromptsKb" });
+sandbox.OnAction({ Id: "btnOpenSettings" });
+assert.strictEqual(dialogCalls.length, 2, "expected 2 ShowDialog calls from Ribbon config buttons");
+assert.strictEqual(dialogCalls[0].isModal, false, "studio dialog must be non-modal");
+assert.match(dialogCalls[0].url, /\/ui\/studio\.html\?v=0\.5\.4&section=prompts#prompts/);
+assert.strictEqual(dialogCalls[1].isModal, false, "studio dialog must be non-modal");
+assert.match(dialogCalls[1].url, /\/ui\/studio\.html\?v=0\.5\.4&section=providers#providers/);
+assert.ok(dialogCalls[0].w > 900 && dialogCalls[0].h > 700, "dialog size should scale with DPR");
+
+sandbox.OnAction({ Id: "btnScienceReview" });
+assert.strictEqual(storageMap.get("zhproof_pending"), "science");
+assert.strictEqual(taskpaneCalls.length, 1);
+
 // 8) Version sync & forbidden calls audit.
-assert.strictEqual((html.match(/\?v=0\.5\.2/g) || []).length, 0, "stale ?v=0.5.2 link found");
-assert.strictEqual((html.match(/\?v=0\.5\.3/g) || []).length, 6, "expected 6 ?v=0.5.3 links in taskpane.html");
+assert.strictEqual((html.match(/\?v=0\.5\.3/g) || []).length, 0, "stale ?v=0.5.3 link found in taskpane.html");
+assert.strictEqual((html.match(/\?v=0\.5\.4/g) || []).length, 6, "expected 6 ?v=0.5.4 links in taskpane.html");
+assert.strictEqual((studioHtml.match(/\?v=0\.5\.4/g) || []).length, 7, "expected 7 ?v=0.5.4 links in studio.html");
 assert.ok(!html.includes("thinkingMeta"), "thinkingMeta word count pill must be removed");
 assert.ok(!html.includes("scienceThinkingMeta"), "scienceThinkingMeta word count pill must be removed");
 assert.ok(!taskpaneJs.includes("thinkingMeta"), "taskpane.js must not reference thinkingMeta");
 assert.ok(!taskpaneJs.includes("scienceThinkingMeta"), "taskpane.js must not reference scienceThinkingMeta");
 assert.strictEqual((taskpaneJs.match(/\balert\s*\(/g) || []).length, 0, "alert() forbidden in taskpane.js");
 assert.strictEqual((taskpaneJs.match(/\bconfirm\s*\(/g) || []).length, 0, "confirm() forbidden in taskpane.js");
-assert.ok(html.includes("v0.5.3"), "header version pill must show v0.5.3");
+assert.ok(html.includes("v0.5.4"), "taskpane header version pill must show v0.5.4");
+assert.ok(studioHtml.includes("v0.5.4"), "studio header version pill must show v0.5.4");
 
-// 9) General-purpose science review UI anchors.
-["scienceDocType", "scienceFilterRow", "scienceCoverageBox"].forEach((id) => {
+// 9) Decoupled UI anchors: slim 2-tab taskpane + unified studio dialog.
+["tab-proof", "tab-science", "btnQuickSettings", "btnManagePrompts", "btnManageKb",
+ "scienceDocType", "scienceFilterRow", "scienceCoverageBox"].forEach((id) => {
     assert.ok(html.includes('id="' + id + '"'), "taskpane.html missing #" + id);
+});
+["tab-prompts", "tab-settings"].forEach((id) => {
+    assert.ok(!html.includes('id="' + id + '"'), "taskpane.html must not contain moved #" + id);
+});
+["studioNav", "studio-prompts", "studio-kb", "studio-providers", "studio-embedding", "studio-service",
+ "presetEditorSelect", "kbManagerList", "providerSelect", "embBaseUrl", "serviceUrl"].forEach((id) => {
+    assert.ok(studioHtml.includes('id="' + id + '"'), "studio.html missing #" + id);
 });
 
 // 10) UI audit: no unexpected mode-specific UI or residual references.
@@ -146,7 +198,9 @@ const forbiddenFragments = [
 ];
 [
     ["ui/taskpane.html", html],
+    ["ui/studio.html", studioHtml],
     ["ui/taskpane.css", taskpaneCss],
+    ["ui/studio.css", studioCss],
     ["js/taskpane.js", taskpaneJs]
 ].forEach(([name, content]) => {
     const lowered = content.toLowerCase();

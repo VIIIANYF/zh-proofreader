@@ -1,9 +1,9 @@
-; zhproof 中文校对助手 — Inno Setup 7.1.1 安装脚本（每用户安装，默认免管理员权限）。
+﻿; zhproof 中文校对助手 — Inno Setup 7.1.1 安装脚本（每用户安装，默认免管理员权限）。
 ; 由 packaging\build-installer.ps1 调用：ISCC.exe /DAppVersion=<version> packaging\zhproof.iss
 ; 本文件必须保持 UTF-8 带 BOM 保存，避免中文消息乱码。
 
 #ifndef AppVersion
-#define AppVersion "0.5.3"
+#define AppVersion "0.5.4"
 #endif
 
 [Setup]

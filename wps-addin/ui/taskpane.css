@@ -2089,3 +2089,26 @@ button.primary.mini {
         max-width: 145px;
     }
 }
+
+/* ---------- 配置中心快捷入口 ---------- */
+.brand-line .spacer {
+    flex: 1 1 auto;
+}
+
+.header-action {
+    width: 24px;
+    height: 24px;
+    border-radius: 6px;
+}
+
+.inline-action-btn {
+    flex: 0 0 auto;
+    white-space: nowrap;
+}
+
+.kb-fold-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+}

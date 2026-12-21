@@ -1,5 +1,6 @@
 // 任务窗格/功能区共享的入口逻辑。
-var ZHPROOF_TASKPANE_VERSION = "0.5.3";
+var ZHPROOF_TASKPANE_VERSION = "0.5.4";
+var ZHPROOF_STUDIO_SECTIONS = ["prompts", "kb", "providers", "embedding", "service", "review"];
 
 function OnAddinLoad(ribbonUI) {
     if (typeof window.Application !== "object" || !window.Application) {
@@ -57,13 +58,57 @@ function showZhProofTaskPane() {
     return pane;
 }
 
+function showZhProofStudio(section) {
+    var app = window.Application;
+    if (!app) {
+        alert("无法获取 WPS 应用对象。");
+        return false;
+    }
+    var target = String(section || "providers").trim();
+    if (ZHPROOF_STUDIO_SECTIONS.indexOf(target) === -1) {
+        target = "providers";
+    }
+    try {
+        if (app.PluginStorage) {
+            app.PluginStorage.setItem("zhproof_studio_section", target);
+        }
+    } catch (error) {
+        // 记录失败不影响打开弹窗。
+    }
+    var dpr = Number(window.devicePixelRatio || 1);
+    if (!dpr || isNaN(dpr) || dpr < 1) {
+        dpr = 1;
+    }
+    var availW = (window.screen && window.screen.availWidth) || 1280;
+    var availH = (window.screen && window.screen.availHeight) || 800;
+    var logicalW = Math.min(860, Math.max(700, Math.round(availW * 0.66)));
+    var logicalH = Math.min(640, Math.max(520, Math.round(availH * 0.76)));
+    var width = Math.round(logicalW * dpr);
+    var height = Math.round(logicalH * dpr);
+    var studioUrl = GetUrlPath() + "/ui/studio.html?v=" +
+        encodeURIComponent(ZHPROOF_TASKPANE_VERSION) +
+        "&section=" + encodeURIComponent(target) +
+        "#" + encodeURIComponent(target);
+    // 使用非模态对话框（false）：避免部分 WPS 版本模态白屏，且允许边看文档边配置。
+    app.ShowDialog(studioUrl, "zhproof 配置中心", width, height, false);
+    return true;
+}
+
 function OnAction(control) {
     var id = control && control.Id;
+    if (id === "btnOpenPromptsKb") {
+        return showZhProofStudio("prompts");
+    }
+    if (id === "btnOpenSettings") {
+        return showZhProofStudio("providers");
+    }
     var pending = "";
     if (id === "btnProofSelection") {
         pending = "selection";
     } else if (id === "btnProofFull") {
         pending = "full";
+    } else if (id === "btnScienceReview") {
+        pending = "science";
     }
     try {
         if (pending) {
@@ -85,15 +130,21 @@ function GetImage(control) {
             return "images/proof-selection.svg";
         case "btnProofFull":
             return "images/proof-full.svg";
+        case "btnScienceReview":
+            return "images/science-review.svg";
+        case "btnOpenPromptsKb":
+            return "images/prompts-kb.svg";
+        case "btnOpenSettings":
+            return "images/settings.svg";
         default:
             return "images/open-pane.svg";
     }
 }
 
-function OnGetEnabled() {
+function OnGetEnabled(control) {
     return true;
 }
 
-function OnGetVisible() {
+function OnGetVisible(control) {
     return true;
 }

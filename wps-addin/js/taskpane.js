@@ -5,7 +5,10 @@
     var wps = window.ZhProofWps || {};
     var icons = window.ZhProofIcons || {};
 
-    var PANEL_VERSION = "0.5.3";
+    var PANEL_VERSION = "0.5.4";
+    var IS_STUDIO = Boolean(document.body && document.body.getAttribute("data-page") === "studio");
+    var SYNC_REV_KEY = "zhproof.sync_rev";
+    var STUDIO_SECTIONS = ["prompts", "kb", "providers", "embedding", "service", "review"];
     var DEFAULT_SERVICE_URL = "http://127.0.0.1:8765";
     var DEFAULT_PROMPT_ID = "journal_full_context";
     var CHECK_KEYS = [
@@ -67,8 +70,11 @@
         scienceAbort: null,
         wpsBusy: false,
         _lastRevisionBadgeCount: null,
+        _lastSyncRev: "",
         toastTimer: null
     };
+
+    state._lastSyncRev = readSyncRev();
 
     state.scienceDocType = readScienceDocTypePref();
     state.science = createEmptyScienceState();
@@ -349,14 +355,57 @@
         }
     }
 
-    function saveSettings() {
-        state.serviceUrl = (($("serviceUrl") && $("serviceUrl").value) || "").trim().replace(/\/+$/, "") || DEFAULT_SERVICE_URL;
-        state.token = (($("serviceToken") && $("serviceToken").value) || "").trim();
+    function readSyncRev() {
+        var ps = "";
+        var ls = "";
         try {
-            localStorage.setItem("zhproof.serviceUrl", state.serviceUrl);
-            localStorage.setItem("zhproof.token", state.token);
+            if (window.Application && window.Application.PluginStorage) {
+                ps = window.Application.PluginStorage.getItem("zhproof_sync_rev") || "";
+            }
         } catch (error) {
-            // 忽略。
+            ps = "";
+        }
+        try {
+            ls = localStorage.getItem(SYNC_REV_KEY) || "";
+        } catch (error) {
+            ls = "";
+        }
+        return ps + "|" + ls;
+    }
+
+    function notifyConfigChanged(scope) {
+        var stamp = String(Date.now()) + ":" + String(scope || "all");
+        try {
+            localStorage.setItem(SYNC_REV_KEY, stamp);
+        } catch (error) {
+            // localStorage 不可用时仅依赖 PluginStorage。
+        }
+        try {
+            if (window.Application && window.Application.PluginStorage) {
+                window.Application.PluginStorage.setItem("zhproof_sync_rev", stamp);
+            }
+        } catch (error) {
+            // 非 WPS 环境下忽略。
+        }
+        state._lastSyncRev = readSyncRev();
+    }
+
+    function saveSettings() {
+        if ($("serviceUrl")) {
+            state.serviceUrl = ($("serviceUrl").value || "").trim().replace(/\/+$/, "") || DEFAULT_SERVICE_URL;
+            try {
+                localStorage.setItem("zhproof.serviceUrl", state.serviceUrl);
+            } catch (error) {
+                // 忽略。
+            }
+        }
+        if ($("serviceToken")) {
+            state.token = ($("serviceToken").value || "").trim();
+            try {
+                localStorage.setItem("zhproof.token", state.token);
+            } catch (error) {
+                // 忽略。
+            }
         }
     }
 
@@ -585,13 +634,18 @@
         return apiRequest("/health").then(function (health) {
             applyHealth(health);
             setStatus("已连接本地服务（服务 " + (health.version || "?") + "，面板 " + PANEL_VERSION + "）。", "success");
-            return Promise.all([
+            var loaders = [
                 soft(loadProviders()),
                 soft(loadPrompts()),
-                soft(loadKbs()),
-                soft(loadEmbeddingConfig())
-            ]).then(function () {
-                refreshDocumentInfo();
+                soft(loadKbs())
+            ];
+            if (IS_STUDIO) {
+                loaders.push(soft(loadEmbeddingConfig()));
+            }
+            return Promise.all(loaders).then(function () {
+                if (!IS_STUDIO) {
+                    refreshDocumentInfo();
+                }
                 return health;
             });
         }).catch(function (error) {
@@ -607,8 +661,130 @@
     // Tab 切换
     // ------------------------------------------------------------------
 
+    function resolveInitialStudioSection() {
+        var candidate = "";
+        try {
+            if (typeof URLSearchParams === "function") {
+                var params = new URLSearchParams(location.search || "");
+                candidate = params.get("section") || "";
+            } else {
+                var match = /[?&]section=([^&]+)/.exec(location.search || "");
+                if (match && match[1]) {
+                    candidate = decodeURIComponent(match[1]);
+                }
+            }
+        } catch (error) {
+            candidate = "";
+        }
+        if (!candidate) {
+            candidate = (location.hash || "").replace(/^#/, "");
+        }
+        if (!candidate) {
+            try {
+                if (window.Application && window.Application.PluginStorage) {
+                    candidate = window.Application.PluginStorage.getItem("zhproof_studio_section") || "";
+                }
+            } catch (error) {
+                candidate = "";
+            }
+        }
+        return candidate && $("studio-" + candidate) ? candidate : "providers";
+    }
+
+    function switchStudioSection(section) {
+        var target = section && $("studio-" + section) ? section : "providers";
+        var navItems = document.querySelectorAll("#studioNav .studio-nav-item");
+        for (var i = 0; i < navItems.length; i += 1) {
+            var isActive = navItems[i].getAttribute("data-studio-section") === target;
+            navItems[i].classList.toggle("active", isActive);
+            navItems[i].setAttribute("aria-selected", isActive ? "true" : "false");
+        }
+        var sections = document.querySelectorAll(".studio-section");
+        for (var j = 0; j < sections.length; j += 1) {
+            sections[j].classList.toggle("active", sections[j].id === "studio-" + target);
+        }
+        try {
+            if (window.Application && window.Application.PluginStorage) {
+                window.Application.PluginStorage.setItem("zhproof_studio_section", target);
+            }
+        } catch (error) {
+            // 忽略。
+        }
+        if (target === "prompts" && !state.prompts.length) {
+            soft(loadPrompts());
+        } else if (target === "kb" && !state.kbs.length) {
+            soft(loadKbs());
+        } else if (target === "embedding" && !state.embeddingResolved) {
+            soft(loadEmbeddingConfig());
+        }
+    }
+
+    function openStudio(section) {
+        var target = String(section || "providers").trim();
+        if (STUDIO_SECTIONS.indexOf(target) === -1) {
+            target = "providers";
+        }
+        if (IS_STUDIO) {
+            switchStudioSection(target);
+            return true;
+        }
+        var app = window.Application;
+        try {
+            if (app && app.PluginStorage) {
+                app.PluginStorage.setItem("zhproof_studio_section", target);
+            }
+        } catch (error) {
+            // 忽略。
+        }
+        var url = "";
+        try {
+            var resolved = new URL("studio.html", location.href);
+            resolved.searchParams.set("v", PANEL_VERSION);
+            resolved.searchParams.set("section", target);
+            resolved.hash = target;
+            url = resolved.toString();
+        } catch (error) {
+            url = "studio.html?v=" + encodeURIComponent(PANEL_VERSION) +
+                "&section=" + encodeURIComponent(target) + "#" + encodeURIComponent(target);
+        }
+        var dpr = Number(window.devicePixelRatio || 1);
+        if (!dpr || isNaN(dpr) || dpr < 1) {
+            dpr = 1;
+        }
+        var availW = (window.screen && window.screen.availWidth) || 1280;
+        var availH = (window.screen && window.screen.availHeight) || 800;
+        var width = Math.round(Math.min(860, Math.max(700, Math.round(availW * 0.66))) * dpr);
+        var height = Math.round(Math.min(640, Math.max(520, Math.round(availH * 0.76))) * dpr);
+        if (app && typeof app.ShowDialog === "function") {
+            app.ShowDialog(url, "zhproof 配置中心", width, height, false);
+            return true;
+        }
+        try {
+            window.open(url, "zhproof_studio", "width=820,height=600,resizable=yes,scrollbars=yes");
+            return true;
+        } catch (error) {
+            setStatus("无法打开配置中心弹窗：" + errorMessage(error), "error");
+            return false;
+        }
+    }
+
+    function syncFromStudio() {
+        var nextRev = readSyncRev();
+        if (nextRev === state._lastSyncRev) {
+            return;
+        }
+        state._lastSyncRev = nextRev;
+        loadSettings();
+        soft(apiRequest("/health").then(function (health) {
+            applyHealth(health);
+        }));
+        soft(loadProviders());
+        soft(loadPrompts());
+        soft(loadKbs());
+    }
+
     function switchTab(name) {
-        var target = $( "tab-" + name) ? name : "proof";
+        var target = $("tab-" + name) ? name : "proof";
         var tabs = document.querySelectorAll("#tabBar .tab");
         for (var i = 0; i < tabs.length; i += 1) {
             tabs[i].classList.toggle("active", tabs[i].getAttribute("data-tab") === target);
@@ -619,9 +795,6 @@
         }
         if (target === "science") {
             refreshDocumentInfo();
-        } else if (target === "prompts" && !state.prompts.length) {
-            soft(loadPrompts());
-            soft(loadKbs());
         }
     }
 
@@ -1942,7 +2115,10 @@
                 if (data.warnings && data.warnings.length) {
                     showWarnings("warnings", data.warnings);
                 }
-                refreshDocumentInfo();
+                notifyConfigChanged("providers");
+                if (!IS_STUDIO) {
+                    refreshDocumentInfo();
+                }
             });
         }).catch(function (error) {
             var msg = errorMessage(error);
@@ -1974,6 +2150,7 @@
             }
             state.activeProvider = data.active_provider || state.activeProvider;
             return loadProviders(state.activeProvider).then(function () {
+                notifyConfigChanged("providers");
                 setStatus("已删除供应商：" + (target.display_name || target.id), "success");
                 toast("已删除供应商", "success");
             });
@@ -2034,6 +2211,9 @@
     // ------------------------------------------------------------------
 
     function fillEmbeddingForm(cfg) {
+        if (!$("embBaseUrl")) {
+            return;
+        }
         cfg = cfg || {};
         $("embBaseUrl").value = cfg.base_url || "";
         $("embModel").value = cfg.model || "";
@@ -2121,6 +2301,7 @@
             state.embedding = data.embedding || embedding;
             state.embeddingResolved = data.resolved || null;
             fillEmbeddingForm(state.embedding);
+            notifyConfigChanged("embedding");
             setStatus("Embedding 配置已保存。", "success");
             toast("Embedding 配置已保存", "success");
         }).catch(function (error) {
@@ -2328,6 +2509,7 @@
         }).then(function (data) {
             var savedId = data.active_id || data.active_preset || preset.id || "";
             applyPromptsResponse(data, savedId);
+            notifyConfigChanged("prompts");
             setStatus("提示词预设已保存并设为当前：" + name, "success");
             toast("提示词预设已保存", "success");
         }).catch(function (error) {
@@ -2365,6 +2547,7 @@
             }
             state.activePromptId = fallback || state.activePromptId;
             renderPromptEditorSelect(state.activePromptId);
+            notifyConfigChanged("prompts");
             setStatus("提示词预设已删除。", "success");
             toast("提示词预设已删除", "success");
         }).catch(function (error) {
@@ -2557,6 +2740,7 @@
                     renderKbManager();
                 }
                 setStatus("知识库已创建：" + (kb.name || name), "success");
+                notifyConfigChanged("kb");
                 toast("知识库已创建", "success");
             });
         }).catch(function (error) {
@@ -2578,6 +2762,7 @@
             saveKbSelection();
             return loadKbs().then(function () {
                 setStatus("知识库已删除：" + (kb.name || kb.id) + (data.deleted === false ? "（服务端未找到）" : ""), "success");
+                notifyConfigChanged("kb");
                 toast("知识库已删除", "success");
             });
         }).catch(function (error) {
@@ -2606,6 +2791,7 @@
                 }).join("，");
             }
             setStatus("索引重建完成" + (detail ? "：" + detail : "") + "。", "success");
+            notifyConfigChanged("kb");
             toast("索引重建完成", "success");
             return soft(loadKbs());
         }).catch(function (error) {
@@ -2647,6 +2833,7 @@
                 showWarnings("warnings", warnings);
             }
             $("kbImportPath").value = "";
+            notifyConfigChanged("kb");
             return soft(loadKbs());
         }).catch(function (error) {
             setStatus("导入文件失败：" + errorMessage(error), "error");
@@ -2679,6 +2866,7 @@
                 showWarnings("warnings", warnings);
             }
             $("kbImportText").value = "";
+            notifyConfigChanged("kb");
             return soft(loadKbs());
         }).catch(function (error) {
             setStatus("导入文本失败：" + errorMessage(error), "error");
@@ -3539,14 +3727,14 @@
         if (!state.connected) {
             setStatus("请先在“设置”中连接本地服务。", "error");
             toast("请先连接本地服务", "error");
-            switchTab("settings");
+            openStudio("service");
             return;
         }
         var providerId = providerIdForCheck();
         if (!providerId) {
             setStatus("请先在“设置”中选择 AI 供应商。", "error");
             toast("请先选择 AI 供应商", "error");
-            switchTab("settings");
+            openStudio("providers");
             return;
         }
         if (!wps.collectBlocks) {
@@ -4977,14 +5165,14 @@
         if (!state.connected) {
             setStatus("请先在“设置”中连接本地服务。", "error");
             toast("请先连接本地服务", "error");
-            switchTab("settings");
+            openStudio("service");
             return;
         }
         var providerId = providerIdForCheck();
         if (!providerId) {
             setStatus("请先在“设置”中选择 AI 供应商。", "error");
             toast("请先选择 AI 供应商", "error");
-            switchTab("settings");
+            openStudio("providers");
             return;
         }
         var runDocType = state.scienceDocType || "academic_paper";
@@ -5513,9 +5701,26 @@
         on("btnKbImportText", "click", importKbText);
         on("btnKbQuery", "click", queryKb);
 
+        // 配置中心左侧导航 & 侧边栏快捷入口
+        var studioNavItems = document.querySelectorAll("#studioNav .studio-nav-item");
+        for (var sn = 0; sn < studioNavItems.length; sn += 1) {
+            (function (btn) {
+                btn.addEventListener("click", function () {
+                    switchStudioSection(btn.getAttribute("data-studio-section"));
+                });
+            })(studioNavItems[sn]);
+        }
+        on("btnQuickSettings", "click", function () { openStudio("providers"); });
+        on("btnManagePrompts", "click", function () { openStudio("prompts"); });
+        on("btnManageKb", "click", function () { openStudio("kb"); });
+
         // 设置
         on("btnConnect", "click", function () {
-            connectService().catch(function () {});
+            connectService().then(function () {
+                if (IS_STUDIO) {
+                    notifyConfigChanged("service");
+                }
+            }).catch(function () {});
         });
         on("btnNewProvider", "click", startNewProviderDraft);
         on("btnDeleteProvider", "click", deleteCurrentProvider);
@@ -5639,6 +5844,12 @@
     // ------------------------------------------------------------------
 
     function pollPendingCommand() {
+        if (IS_STUDIO) {
+            return;
+        }
+        if (!state.scanning && !state.scienceBusy && !state.wpsBusy) {
+            syncFromStudio();
+        }
         if (!state.connected || document.hidden || state.scanning || state.scienceBusy || state.wpsBusy) {
             return;
         }
@@ -5657,6 +5868,9 @@
             // Ribbon 按钮“校对选中 / 校对全文”：切回文字校对页并立即开始。
             switchTab("proof");
             startScan(pending);
+        } else if (pending === "science") {
+            switchTab("science");
+            refreshDocumentInfo();
         }
     }
 
@@ -5666,16 +5880,26 @@
         }
         loadSettings();
         bindEvents();
+        if (IS_STUDIO) {
+            switchStudioSection(resolveInitialStudioSection());
+            updateProviderModeUI();
+            renderProviderKeyHint();
+            renderProviderModels();
+            connectService().catch(function () {});
+            return;
+        }
         if ($("scienceDocType")) {
             $("scienceDocType").value = state.scienceDocType;
         }
         setScienceStage("就绪");
-        updateProviderModeUI();
-        renderProviderKeyHint();
-        renderProviderModels();
         var initial = (location.hash || "").replace(/^#/, "");
         switchTab(initial || "proof");
         connectService().catch(function () {});
+        window.addEventListener("storage", function (ev) {
+            if (ev && ev.key === SYNC_REV_KEY && !state.scanning && !state.scienceBusy && !state.wpsBusy) {
+                syncFromStudio();
+            }
+        });
         setInterval(pollPendingCommand, 800);
         setInterval(function () {
             if (!document.hidden && !state.scanning && !state.scienceBusy && !state.wpsBusy) {

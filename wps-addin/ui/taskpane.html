@@ -4,14 +4,14 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>zhproof 校对助手</title>
-    <link rel="stylesheet" href="taskpane.css?v=0.5.4-beta3">
+    <link rel="stylesheet" href="taskpane.css?v=0.5.4-beta4">
 </head>
 <body data-page="taskpane">
     <header class="app-header">
         <div class="brand-line">
             <span class="brand-mark" data-icon="brand-logo" data-icon-size="md"></span>
             <span class="brand-name">zhproof 校对助手</span>
-            <span class="version-pill">v0.5.4-beta3</span>
+            <span class="version-pill">v0.5.4-beta4</span>
             <span class="spacer"></span>
             <button type="button" id="btnQuickSettings" class="icon-btn subtle header-action" title="打开配置中心" aria-label="打开配置中心">
                 <span data-icon="settings" data-icon-size="sm"></span>
@@ -44,14 +44,23 @@
                     <select id="promptSelect"></select>
                     <button type="button" id="btnManagePrompts" class="mini ghost inline-action-btn" title="在配置中心管理提示词预设"><span data-icon="sliders" data-icon-size="xs"></span><span class="btn-label">管理</span></button>
                 </div>
-                <details id="kbPanel" class="fold">
-                    <summary><span data-icon="database" data-icon-size="xs"></span><span>知识库增强（RAG）</span> <span id="kbSummary" class="pill muted">未启用</span></summary>
+                <div class="kb-bar">
+                    <label class="check kb-master-toggle" title="按需开启或关闭本地知识库检索（关闭时会保留已选知识库）">
+                        <input id="kbEnabled" type="checkbox">
+                        <span data-icon="database" data-icon-size="xs"></span>
+                        <span>知识库增强</span>
+                    </label>
+                    <span id="kbSummary" class="pill muted">已关闭</span>
+                </div>
+                <details id="kbPanel" class="fold kb-picker-fold">
+                    <summary><span data-icon="sliders" data-icon-size="xs"></span><span>选择与切换知识库</span></summary>
                     <div id="kbChecks" class="kb-checks">
                         <div class="hint">正在加载知识库…</div>
                     </div>
                     <div class="kb-fold-actions">
-                        <button type="button" id="btnReloadKb" class="mini ghost"><span data-icon="refresh-cw" data-icon-size="xs"></span><span class="btn-label">刷新知识库</span></button>
-                        <button type="button" id="btnManageKb" class="mini ghost"><span data-icon="database" data-icon-size="xs"></span><span class="btn-label">管理知识库</span></button>
+                        <button type="button" id="btnKbClearSelect" class="mini ghost"><span data-icon="x" data-icon-size="xs"></span><span class="btn-label">清空选择</span></button>
+                        <button type="button" id="btnReloadKb" class="mini ghost"><span data-icon="refresh-cw" data-icon-size="xs"></span><span class="btn-label">刷新</span></button>
+                        <button type="button" id="btnManageKb" class="mini ghost"><span data-icon="database" data-icon-size="xs"></span><span class="btn-label">管理</span></button>
                     </div>
                 </details>
                 <div class="field-grid cols-2">
@@ -159,6 +168,11 @@
                             <option value="thesis_review">学位论文 / 文献综述</option>
                         </select>
                     </div>
+                    <div id="scienceRuleMeta" class="science-mode-sub">
+                        <label>当前规则</label>
+                        <span id="scienceCustomRulePill" class="pill muted">内置通用规则</span>
+                        <button type="button" id="btnManageReviewRules" class="mini ghost inline-action-btn" title="在配置中心切换或导入审校规则"><span data-icon="sliders" data-icon-size="xs"></span><span class="btn-label">切换</span></button>
+                    </div>
                 </div>
                 <div id="docInfo" class="doc-info">
                     <div class="doc-name">未检测到 WPS 文档会话</div>
@@ -229,11 +243,11 @@
     <div id="toast" class="toast hidden"></div>
     <footer class="status-bar"><span id="statusBar"><span data-icon="info" data-icon-size="xs"></span><span>就绪</span></span></footer>
 
-    <script src="../js/util.js?v=0.5.4-beta3"></script>
-    <script src="../js/core.js?v=0.5.4-beta3"></script>
-    <script src="../js/wps-api.js?v=0.5.4-beta3"></script>
-    <script src="../js/icons.js?v=0.5.4-beta3"></script>
+    <script src="../js/util.js?v=0.5.4-beta4"></script>
+    <script src="../js/core.js?v=0.5.4-beta4"></script>
+    <script src="../js/wps-api.js?v=0.5.4-beta4"></script>
+    <script src="../js/icons.js?v=0.5.4-beta4"></script>
     <script src="../.debugTemp/wpsjsrpcsdk.js"></script>
-    <script src="../js/taskpane.js?v=0.5.4-beta3"></script>
+    <script src="../js/taskpane.js?v=0.5.4-beta4"></script>
 </body>
 </html>

@@ -148,11 +148,11 @@ sandbox.OnAction({ Id: "btnOpenPromptsKb" });
 sandbox.OnAction({ Id: "btnOpenSettings" });
 assert.strictEqual(dialogCalls.length, 3, "expected 3 ShowDialog calls from Ribbon studio buttons");
 assert.strictEqual(dialogCalls[0].isModal, false, "studio dialog must be non-modal");
-assert.match(dialogCalls[0].url, /\/ui\/studio\.html\?v=0\.5\.4-beta3&section=dictionaries#dictionaries/);
+assert.match(dialogCalls[0].url, /\/ui\/studio\.html\?v=0\.5\.4-beta4&section=dictionaries#dictionaries/);
 assert.strictEqual(dialogCalls[1].isModal, false, "studio dialog must be non-modal");
-assert.match(dialogCalls[1].url, /\/ui\/studio\.html\?v=0\.5\.4-beta3&section=prompts#prompts/);
+assert.match(dialogCalls[1].url, /\/ui\/studio\.html\?v=0\.5\.4-beta4&section=prompts#prompts/);
 assert.strictEqual(dialogCalls[2].isModal, false, "studio dialog must be non-modal");
-assert.match(dialogCalls[2].url, /\/ui\/studio\.html\?v=0\.5\.4-beta3&section=providers#providers/);
+assert.match(dialogCalls[2].url, /\/ui\/studio\.html\?v=0\.5\.4-beta4&section=providers#providers/);
 assert.ok(dialogCalls[0].w > 900 && dialogCalls[0].h > 700, "dialog size should scale with DPR");
 
 sandbox.OnAction({ Id: "btnProofread" });
@@ -171,22 +171,28 @@ assert.strictEqual(fakePane.Visible, true);
 
 // 8) Version sync & forbidden calls audit.
 assert.strictEqual((html.match(/\?v=0\.5\.3/g) || []).length, 0, "stale ?v=0.5.3 link found in taskpane.html");
-assert.strictEqual((html.match(/\?v=0\.5\.4-beta3/g) || []).length, 6, "expected 6 ?v=0.5.4-beta3 links in taskpane.html");
-assert.strictEqual((studioHtml.match(/\?v=0\.5\.4-beta3/g) || []).length, 7, "expected 7 ?v=0.5.4-beta3 links in studio.html");
+assert.strictEqual((html.match(/\?v=0\.5\.4-beta4/g) || []).length, 6, "expected 6 ?v=0.5.4-beta4 links in taskpane.html");
+assert.strictEqual((studioHtml.match(/\?v=0\.5\.4-beta4/g) || []).length, 7, "expected 7 ?v=0.5.4-beta4 links in studio.html");
 assert.ok(!html.includes("thinkingMeta"), "thinkingMeta word count pill must be removed");
 assert.ok(!html.includes("scienceThinkingMeta"), "scienceThinkingMeta word count pill must be removed");
 assert.ok(!taskpaneJs.includes("thinkingMeta"), "taskpane.js must not reference thinkingMeta");
 assert.ok(!taskpaneJs.includes("scienceThinkingMeta"), "taskpane.js must not reference scienceThinkingMeta");
 assert.strictEqual((taskpaneJs.match(/\balert\s*\(/g) || []).length, 0, "alert() forbidden in taskpane.js");
 assert.strictEqual((taskpaneJs.match(/\bconfirm\s*\(/g) || []).length, 0, "confirm() forbidden in taskpane.js");
-assert.ok(html.includes("v0.5.4-beta3"), "taskpane header version pill must show v0.5.4-beta3");
-assert.ok(studioHtml.includes("v0.5.4-beta3"), "studio header version pill must show v0.5.4-beta3");
+assert.ok(html.includes("v0.5.4-beta4"), "taskpane header version pill must show v0.5.4-beta4");
+assert.ok(studioHtml.includes("v0.5.4-beta4"), "studio header version pill must show v0.5.4-beta4");
 
 // 9) Decoupled UI anchors: slim 2-tab taskpane + unified studio dialog.
 ["tab-proof", "tab-science", "btnQuickSettings", "btnManagePrompts", "btnManageKb",
+ "kbEnabled", "btnKbClearSelect", "scienceRuleMeta", "scienceCustomRulePill", "btnManageReviewRules",
  "scienceDocType", "scienceFilterRow", "scienceCoverageBox"].forEach((id) => {
     assert.ok(html.includes('id="' + id + '"'), "taskpane.html missing #" + id);
 });
+// Regression guard: loadKbs must render KB checkboxes independently of #kbManagerList (moved to studio.html).
+assert.match(taskpaneJs, /function renderAllKbViews\(/, "taskpane.js must define renderAllKbViews()");
+const kbManagerMatch = taskpaneJs.match(/function renderKbManager\(\)\s*\{[\s\S]*?\n    \}/);
+assert.ok(kbManagerMatch, "renderKbManager must exist");
+assert.ok(!kbManagerMatch[0].includes("renderKbChecks("), "renderKbManager must not trap renderKbChecks behind #kbManagerList");
 ["tab-prompts", "tab-settings"].forEach((id) => {
     assert.ok(!html.includes('id="' + id + '"'), "taskpane.html must not contain moved #" + id);
 });

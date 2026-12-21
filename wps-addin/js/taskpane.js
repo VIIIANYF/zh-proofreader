@@ -5,7 +5,7 @@
     var wps = window.ZhProofWps || {};
     var icons = window.ZhProofIcons || {};
 
-    var PANEL_VERSION = "0.5.4-beta3";
+    var PANEL_VERSION = "0.5.4-beta4";
     var IS_STUDIO = Boolean(document.body && document.body.getAttribute("data-page") === "studio");
     var SYNC_REV_KEY = "zhproof.sync_rev";
     var STUDIO_SECTIONS = ["dictionaries", "prompts", "kb", "providers", "embedding", "service", "review"];
@@ -49,6 +49,7 @@
         activePromptId: DEFAULT_PROMPT_ID,
         kbs: [],
         kbSelected: {},
+        kbEnabled: false,
         embedding: {},
         embeddingResolved: null,
         docInfo: null,
@@ -357,6 +358,22 @@
         } catch (error) {
             state.kbSelected = {};
         }
+        try {
+            var rawKbEnabled = localStorage.getItem("zhproof.kbEnabled");
+            if (rawKbEnabled === "1" || rawKbEnabled === "true") {
+                state.kbEnabled = true;
+            } else if (rawKbEnabled === "0" || rawKbEnabled === "false") {
+                state.kbEnabled = false;
+            } else {
+                // 首次升级无显式开关记录时，延续用户此前是否选有知识库的状态。
+                state.kbEnabled = Object.keys(state.kbSelected).length > 0;
+            }
+        } catch (error) {
+            state.kbEnabled = Object.keys(state.kbSelected).length > 0;
+        }
+        if ($("kbEnabled")) {
+            $("kbEnabled").checked = Boolean(state.kbEnabled);
+        }
         // 两个工作流开关默认都勾选（localStorage 无记录时为 true）。
         if ($("modeRevision")) {
             $("modeRevision").checked = readBoolPref("zhproof.modeRevision", true);
@@ -429,6 +446,14 @@
                 }
             });
             localStorage.setItem("zhproof.kbSelected", JSON.stringify(ids));
+        } catch (error) {
+            // 忽略。
+        }
+    }
+
+    function saveKbEnabled() {
+        try {
+            localStorage.setItem("zhproof.kbEnabled", state.kbEnabled ? "1" : "0");
         } catch (error) {
             // 忽略。
         }
@@ -648,11 +673,11 @@
             var loaders = [
                 soft(loadProviders()),
                 soft(loadPrompts()),
-                soft(loadKbs())
+                soft(loadKbs()),
+                soft(loadReviewConfig())
             ];
             if (IS_STUDIO) {
                 loaders.push(soft(loadEmbeddingConfig()));
-                loaders.push(soft(loadReviewConfig()));
                 loaders.push(soft(loadDictionaries()));
             }
             return Promise.all(loaders).then(function () {
@@ -798,6 +823,7 @@
         soft(loadProviders());
         soft(loadPrompts());
         soft(loadKbs());
+        soft(loadReviewConfig());
     }
 
     function switchTab(name) {
@@ -2577,29 +2603,82 @@
     // 知识库
     // ------------------------------------------------------------------
 
-    function selectedKbIds() {
-        var ids = [];
+    function selectedKbObjects() {
+        var list = [];
         state.kbs.forEach(function (kb) {
             if (state.kbSelected[kb.id]) {
-                ids.push(kb.id);
+                list.push(kb);
             }
         });
-        return ids;
+        return list;
+    }
+
+    function selectedKbIds() {
+        if (!state.kbEnabled) {
+            return [];
+        }
+        return selectedKbObjects().map(function (kb) {
+            return kb.id;
+        });
     }
 
     function updateKbSummary() {
+        var toggle = $("kbEnabled");
+        if (toggle) {
+            toggle.checked = Boolean(state.kbEnabled);
+        }
         var el = $("kbSummary");
         if (!el) {
             return;
         }
-        var ids = selectedKbIds();
-        el.textContent = ids.length ? "已选 " + ids.length + " 个" : "未启用";
-        el.className = "pill " + (ids.length ? "ok" : "muted");
+        var selected = selectedKbObjects();
+        if (!state.kbEnabled) {
+            el.textContent = "已关闭";
+            el.className = "pill muted";
+            el.title = selected.length
+                ? "已关闭知识库检索（开启后恢复：" + selected.map(function (kb) { return kb.name || kb.id; }).join("、") + "）"
+                : "已关闭知识库检索";
+            return;
+        }
+        if (!selected.length) {
+            el.textContent = "已开启 · 未选库";
+            el.className = "pill warn";
+            el.title = "请展开下方「选择与切换知识库」勾选至少一个知识库";
+            return;
+        }
+        if (selected.length === 1) {
+            var singleName = selected[0].name || selected[0].id;
+            el.textContent = "已启用：" + singleName;
+            el.className = "pill ok";
+            el.title = singleName;
+            return;
+        }
+        var names = selected.map(function (kb) { return kb.name || kb.id; });
+        el.textContent = "已启用 " + selected.length + " 个：" + names[0] + " 等";
+        el.className = "pill ok";
+        el.title = names.join("、");
+    }
+
+    function setKbEnabled(enabled, silent) {
+        state.kbEnabled = Boolean(enabled);
+        saveKbEnabled();
+        updateKbSummary();
+        if (!silent) {
+            var msg = state.kbEnabled
+                ? (selectedKbObjects().length ? "已开启知识库增强。" : "已开启知识库增强，请在下方选择知识库。")
+                : "已关闭知识库增强（本次校对不检索知识库）。";
+            setStatus(msg, state.kbEnabled && !selectedKbObjects().length ? "warning" : "info");
+            toast(state.kbEnabled ? "已开启知识库" : "已关闭知识库", "info");
+        }
     }
 
     function setKbSelected(id, checked) {
         if (checked) {
             state.kbSelected[id] = true;
+            if (!state.kbEnabled) {
+                state.kbEnabled = true;
+                saveKbEnabled();
+            }
         } else {
             delete state.kbSelected[id];
         }
@@ -2607,9 +2686,33 @@
         updateKbSummary();
     }
 
+    function selectOnlyKb(kb) {
+        if (!kb || !kb.id) {
+            return;
+        }
+        state.kbSelected = {};
+        state.kbSelected[kb.id] = true;
+        state.kbEnabled = true;
+        saveKbSelection();
+        saveKbEnabled();
+        renderKbChecks();
+        var label = kb.name || kb.id;
+        setStatus("已切换为知识库：" + label, "success");
+        toast("已切换至 " + label, "success");
+    }
+
+    function clearKbSelection() {
+        state.kbSelected = {};
+        saveKbSelection();
+        renderKbChecks();
+        setStatus("已清空知识库选择。", "info");
+        toast("已清空选择", "info");
+    }
+
     function renderKbChecks() {
         var box = $("kbChecks");
         if (!box) {
+            updateKbSummary();
             return;
         }
         box.innerHTML = "";
@@ -2619,8 +2722,9 @@
             return;
         }
         state.kbs.forEach(function (kb) {
+            var row = makeDiv("kb-check-row", "");
             var label = document.createElement("label");
-            label.className = "check";
+            label.className = "check kb-check-label";
             var input = document.createElement("input");
             input.type = "checkbox";
             input.checked = Boolean(state.kbSelected[kb.id]);
@@ -2629,9 +2733,26 @@
             });
             label.appendChild(input);
             label.appendChild(makeSpan("", (kb.name || kb.id) + "（" + (Number(kb.doc_count) || 0) + " 文档 / " + (Number(kb.chunk_count) || 0) + " 块）"));
-            box.appendChild(label);
+            row.appendChild(label);
+
+            var onlyBtn = document.createElement("button");
+            onlyBtn.type = "button";
+            onlyBtn.className = "mini ghost kb-only-btn";
+            onlyBtn.textContent = "仅用此库";
+            onlyBtn.title = "仅启用「" + (kb.name || kb.id) + "」并开启知识库增强";
+            onlyBtn.addEventListener("click", function () {
+                selectOnlyKb(kb);
+            });
+            row.appendChild(onlyBtn);
+            box.appendChild(row);
         });
         updateKbSummary();
+    }
+
+    function renderAllKbViews() {
+        renderKbManager();
+        renderKbTargets();
+        renderKbChecks();
     }
 
     function renderKbManager() {
@@ -2679,8 +2800,6 @@
             row.appendChild(actions);
             list.appendChild(row);
         });
-        renderKbTargets();
-        renderKbChecks();
     }
 
     function renderKbTargets() {
@@ -2729,7 +2848,7 @@
             });
             state.kbSelected = valid;
             saveKbSelection();
-            renderKbManager();
+            renderAllKbViews();
             return data;
         });
     }
@@ -2751,11 +2870,6 @@
             $("kbDesc").value = "";
             return loadKbs().then(function () {
                 var kb = data.kb || {};
-                if (kb.id) {
-                    state.kbSelected[kb.id] = true;
-                    saveKbSelection();
-                    renderKbManager();
-                }
                 setStatus("知识库已创建：" + (kb.name || name), "success");
                 notifyConfigChanged("kb");
                 toast("知识库已创建", "success");
@@ -5234,6 +5348,27 @@
                 hint.classList.add("hidden");
             }
         }
+        var rulePill = $("scienceCustomRulePill");
+        if (rulePill) {
+            var baseName = String(info.path || "").replace(/[\\/]+$/, "").split(/[\\/]/).pop() || "";
+            if (source === "custom_file") {
+                rulePill.textContent = "自定义：" + (baseName || "规则文件");
+                rulePill.className = "pill ok";
+                rulePill.title = info.path || "";
+            } else if (source === "custom_dir") {
+                rulePill.textContent = "自定义目录：" + (baseName || "规则目录");
+                rulePill.className = "pill ok";
+                rulePill.title = info.path || "";
+            } else if (source === "missing") {
+                rulePill.textContent = "规则失效 · 回退默认";
+                rulePill.className = "pill warn";
+                rulePill.title = (info.warnings || []).join("；") || info.path || "";
+            } else {
+                rulePill.textContent = "内置通用规则";
+                rulePill.className = "pill muted";
+                rulePill.title = "当前使用内置 5 维度通用科学性审校规则";
+            }
+        }
     }
 
     function loadReviewConfig() {
@@ -6436,6 +6571,11 @@
                 setStatus("刷新知识库失败：" + errorMessage(error), "error");
             });
         });
+        on("kbEnabled", "change", function () {
+            setKbEnabled($("kbEnabled").checked, false);
+        });
+        on("btnKbClearSelect", "click", clearKbSelection);
+        on("btnManageReviewRules", "click", function () { openStudio("review"); });
         on("btnKbCreate", "click", createKb);
         on("btnKbBrowseFile", "click", browseKbFiles);
         on("btnKbImportPath", "click", importKbPath);

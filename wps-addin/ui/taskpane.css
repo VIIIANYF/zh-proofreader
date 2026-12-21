@@ -2106,9 +2106,64 @@ button.primary.mini {
     white-space: nowrap;
 }
 
+.kb-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    margin-top: 6px;
+}
+
+.kb-master-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 12px;
+    font-weight: 500;
+    white-space: nowrap;
+}
+
+.kb-bar .pill {
+    max-width: 170px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.kb-picker-fold {
+    margin-top: 4px;
+}
+
+.kb-check-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+}
+
+.kb-check-row .kb-check-label {
+    flex: 1 1 auto;
+    min-width: 0;
+    margin: 0;
+}
+
+.kb-check-row .kb-only-btn {
+    flex: 0 0 auto;
+    padding: 2px 6px;
+    font-size: 11px;
+    white-space: nowrap;
+}
+
 .kb-fold-actions {
     display: flex;
     align-items: center;
     gap: 6px;
     flex-wrap: wrap;
+}
+
+.science-mode-sub .pill {
+    max-width: 155px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }

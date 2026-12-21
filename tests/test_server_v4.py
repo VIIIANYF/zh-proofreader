@@ -262,7 +262,7 @@ class ServerV4Tests(unittest.TestCase):
         status, payload = _request(self.base + "/health")
         self.assertEqual(status, 200)
         self.assertTrue(payload["ok"])
-        self.assertEqual(payload["version"], "0.5.4-beta3")
+        self.assertEqual(payload["version"], "0.5.4-beta4")
         self.assertEqual(
             payload["capabilities"],
             [

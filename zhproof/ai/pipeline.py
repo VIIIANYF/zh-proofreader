@@ -6,6 +6,7 @@ import json
 import re
 import time
 import unicodedata
+from pathlib import Path
 from typing import Any, Iterable
 
 from ..dictionaries import DictionaryStore, Entry
@@ -663,9 +664,9 @@ def _coerce_bool(value: Any, default: bool) -> bool:
 
 
 class ProofreadPipeline:
-    def __init__(self) -> None:
+    def __init__(self, *, user_dict_path: str | Path | None = None) -> None:
         # 每次 check 重新加载词库，确保运行期间修改的词库也能生效。
-        pass
+        self.user_dict_path = Path(user_dict_path).expanduser() if user_dict_path else None
 
     def check(
         self,
@@ -682,7 +683,7 @@ class ProofreadPipeline:
         evaluator_provider: Any = None,
     ) -> dict[str, Any]:
         options = options or {}
-        store = DictionaryStore(load_user=True)
+        store = DictionaryStore(user_file=self.user_dict_path, load_user=True)
         store.user_entries.extend(_entries_from_glossary(glossary))
         engine = ProofreadEngine(store)
         table_list = tables if isinstance(tables, list) else []

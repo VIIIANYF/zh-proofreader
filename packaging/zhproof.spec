@@ -119,6 +119,8 @@ hiddenimports = [
     "zhproof.ai.types",
     "zhproof.ai.diffing",
     "zhproof.ai._dmp",
+    # zhproof.rules (user dictionary rules)
+    "zhproof.rules.user_dict",
     # zhproof.desktop
     "zhproof.desktop",
     "zhproof.desktop.paths",

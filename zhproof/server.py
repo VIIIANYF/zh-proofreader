@@ -12,7 +12,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
-from urllib.parse import unquote, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 from . import __version__
 from .ai.config import (
@@ -38,7 +38,26 @@ from .ai.prompt_store import (
 from .ai.providers import OpenAIEmbeddingClient, ProviderError, build_provider
 from .ai.types import Block
 from .desktop.win_utils import pick_path
-from .dictionaries import DictionaryStore
+from .dictionaries import (
+    DEFAULT_USER_DICT,
+    DICT_KINDS,
+    KIND_META,
+    DictionaryError,
+    DictionaryStore,
+    Entry,
+    _parse_entries_json,
+    _parse_entries_txt,
+    delete_user_entries,
+    entry_api_dict,
+    load_entries_file,
+    load_user_entries,
+    normalize_kind,
+    normalize_match,
+    normalize_rules,
+    toggle_user_entry,
+    upsert_user_entries,
+    write_entries_file,
+)
 from .engine import ProofreadEngine
 from .rag.store import RAGStore
 from .review import (
@@ -67,6 +86,7 @@ CAPABILITIES = [
     "general_review",
     "custom_review_rules",
     "native_path_picker",
+    "dictionaries",
 ]
 THINKING_OPTION_KEYS = ("thinking_mode", "reasoning_effort", "thinking_dialect")
 
@@ -86,12 +106,14 @@ class ZhProofHTTPServer(ThreadingHTTPServer):
         token: str = "",
         prompts_path: str | Path | None = None,
         rag_db_path: str | Path | None = None,
+        user_dict_path: str | Path | None = None,
     ) -> None:
         super().__init__(address, ZhProofRequestHandler)
         self.config_path = Path(config_path).expanduser() if config_path else None
         self.prompts_path = Path(prompts_path).expanduser() if prompts_path else None
+        self.user_dict_path = Path(user_dict_path).expanduser() if user_dict_path else None
         self.token = token
-        self.pipeline = ProofreadPipeline()
+        self.pipeline = ProofreadPipeline(user_dict_path=self.user_dict_path)
         self.rag_store = RAGStore(rag_db_path)
         self.started_at = time.time()
 
@@ -249,7 +271,7 @@ class ZhProofRequestHandler(BaseHTTPRequestHandler):
         if path in {"/rules", "/api/rules"}:
             if not self._authorized():
                 return
-            store = DictionaryStore(load_user=True)
+            store = DictionaryStore(user_file=self.zh_server.user_dict_path, load_user=True)
             engine = ProofreadEngine(store)
             self._send_json(
                 200,
@@ -260,6 +282,17 @@ class ZhProofRequestHandler(BaseHTTPRequestHandler):
                     "warnings": engine.warnings,
                 },
             )
+            return
+        if path == "/dictionaries":
+            if not self._authorized():
+                return
+            try:
+                qs = parse_qs(urlparse(self.path).query)
+                kind_filter = (qs.get("kind") or [""])[0].strip()
+                query_filter = (qs.get("q") or [""])[0].strip()
+                self._send_json(200, self._dictionaries_snapshot(kind_filter=kind_filter, query=query_filter))
+            except Exception as exc:
+                self._handle_post_exception(exc)
             return
         if path == "/prompts":
             if not self._authorized():
@@ -346,6 +379,12 @@ class ZhProofRequestHandler(BaseHTTPRequestHandler):
                         "GET /providers",
                         "GET /providers/presets",
                         "GET /rules",
+                        "GET /dictionaries",
+                        "POST /dictionaries/save",
+                        "POST /dictionaries/delete",
+                        "POST /dictionaries/toggle",
+                        "POST /dictionaries/import",
+                        "POST /dictionaries/export",
                         "POST /providers/save",
                         "POST /providers/delete",
                         "POST /providers/active",
@@ -422,6 +461,16 @@ class ZhProofRequestHandler(BaseHTTPRequestHandler):
                 self._handle_provider_test(payload)
             elif path == "/providers/models":
                 self._handle_provider_models(payload)
+            elif path == "/dictionaries/save":
+                self._handle_dict_save(payload)
+            elif path == "/dictionaries/delete":
+                self._handle_dict_delete(payload)
+            elif path == "/dictionaries/toggle":
+                self._handle_dict_toggle(payload)
+            elif path == "/dictionaries/import":
+                self._handle_dict_import(payload)
+            elif path == "/dictionaries/export":
+                self._handle_dict_export(payload)
             elif path == "/prompts/save":
                 self._handle_prompt_save(payload)
             elif path == "/prompts/delete":
@@ -1080,6 +1129,254 @@ class ZhProofRequestHandler(BaseHTTPRequestHandler):
         payload_out["ok"] = True
         self._send_json(200, payload_out)
 
+    # ---------- dictionaries (5 categories) ----------
+    def _dictionaries_snapshot(
+        self,
+        *,
+        kind_filter: str = "",
+        query: str = "",
+        extra_warnings: list[str] | None = None,
+    ) -> dict[str, Any]:
+        entries, warnings = load_user_entries(self.zh_server.user_dict_path)
+        all_warnings = list(warnings) + list(extra_warnings or [])
+        counts: dict[str, int] = {k: 0 for k in DICT_KINDS}
+        for entry in entries:
+            if entry.kind in counts:
+                counts[entry.kind] += 1
+        counts["total"] = len(entries)
+
+        filtered = entries
+        norm_kind = ""
+        if kind_filter and kind_filter.lower() != "all":
+            try:
+                norm_kind = normalize_kind(kind_filter)
+            except ValueError as exc:
+                raise PipelineError(str(exc)) from exc
+            filtered = [entry for entry in filtered if entry.kind == norm_kind]
+        if query:
+            needle = query.lower()
+            filtered = [
+                entry
+                for entry in filtered
+                if needle in entry.text.lower()
+                or needle in entry.replacement.lower()
+                or needle in entry.title.lower()
+                or needle in entry.note.lower()
+            ]
+        user_file = str(self.zh_server.user_dict_path or DEFAULT_USER_DICT)
+        return {
+            "ok": True,
+            "kinds": [dict(item) for item in KIND_META],
+            "counts": counts,
+            "entries": [entry_api_dict(entry) for entry in filtered],
+            "user_file": user_file,
+            "warnings": all_warnings,
+        }
+
+    @staticmethod
+    def _entry_from_dict_payload(raw: dict[str, Any]) -> Entry:
+        text = str(raw.get("text") or "").strip()
+        if not text:
+            raise PipelineError("词条内容不能为空")
+        raw_kind = raw.get("type") if raw.get("type") not in (None, "") else raw.get("kind")
+        try:
+            kind = normalize_kind(str(raw_kind or "whitelist"))
+        except ValueError as exc:
+            raise PipelineError(str(exc)) from exc
+        try:
+            match = normalize_match(str(raw.get("match") or "substring"))
+        except ValueError as exc:
+            raise PipelineError(str(exc)) from exc
+        if match == "regex":
+            import re as _re
+            try:
+                _re.compile(text)
+            except _re.error as exc:
+                raise PipelineError(f"正则表达式无效：{exc}") from exc
+        replacement = str(raw.get("replacement") or "").strip()
+        title = str(raw.get("title") or "").strip()
+        note = str(raw.get("note") or "").strip()
+        severity = str(raw.get("severity") or "").strip()
+        if kind == "wrong" and not replacement:
+            raise PipelineError("错词必须填写对应的正词（replacement）")
+        if kind == "person_title" and not title:
+            raise PipelineError("姓名职务必须填写规范职务（title）")
+        enabled = bool(raw.get("enabled", True))
+        rules = normalize_rules(raw.get("rules"))
+        return Entry(
+            text=text,
+            kind=kind,
+            match=match,
+            rules=rules,
+            note=note,
+            enabled=enabled,
+            replacement=replacement,
+            title=title,
+            severity=severity,
+        )
+
+    def _handle_dict_save(self, payload: dict[str, Any]) -> None:
+        raw_list = payload.get("entries")
+        if isinstance(raw_list, list):
+            if not raw_list:
+                raise PipelineError("entries 不能为空")
+            incoming = [self._entry_from_dict_payload(item) for item in raw_list if isinstance(item, dict)]
+            if not incoming:
+                raise PipelineError("未解析到有效词条")
+        else:
+            incoming = [self._entry_from_dict_payload(payload)]
+            old_text = str(payload.get("old_text") or "").strip()
+            old_kind = str(payload.get("old_kind") or payload.get("old_type") or "").strip()
+            old_match = str(payload.get("old_match") or "").strip()
+            new_entry = incoming[0]
+            if old_text and (
+                old_text != new_entry.text
+                or (old_kind and old_kind != new_entry.kind)
+                or (old_match and old_match != new_entry.match)
+            ):
+                delete_user_entries(
+                    [{"text": old_text, "kind": old_kind or new_entry.kind, "match": old_match or None}],
+                    self.zh_server.user_dict_path,
+                )
+        _merged, added, updated = upsert_user_entries(incoming, self.zh_server.user_dict_path)
+        snap = self._dictionaries_snapshot()
+        snap["added"] = added
+        snap["updated"] = updated
+        self._send_json(200, snap)
+
+    def _handle_dict_delete(self, payload: dict[str, Any]) -> None:
+        items = payload.get("items")
+        if isinstance(items, list):
+            targets = items
+        elif payload.get("text"):
+            targets = [payload]
+        else:
+            raise PipelineError("请提供要删除的词条（items 或 text）")
+        _kept, deleted = delete_user_entries(targets, self.zh_server.user_dict_path)
+        snap = self._dictionaries_snapshot()
+        snap["deleted"] = deleted
+        self._send_json(200, snap)
+
+    def _handle_dict_toggle(self, payload: dict[str, Any]) -> None:
+        text = str(payload.get("text") or "").strip()
+        if not text:
+            raise PipelineError("text 不能为空")
+        raw_kind = payload.get("type") if payload.get("type") not in (None, "") else payload.get("kind")
+        try:
+            kind = normalize_kind(str(raw_kind or "whitelist"))
+        except ValueError as exc:
+            raise PipelineError(str(exc)) from exc
+        match = str(payload.get("match") or "").strip() or None
+        enabled = bool(payload.get("enabled", True))
+        _entries, updated = toggle_user_entry(
+            text,
+            kind,
+            enabled,
+            match=match,
+            user_file=self.zh_server.user_dict_path,
+        )
+        snap = self._dictionaries_snapshot()
+        snap["updated"] = updated
+        self._send_json(200, snap)
+
+    def _handle_dict_import(self, payload: dict[str, Any]) -> None:
+        raw_kind = str(payload.get("kind") or payload.get("type") or "whitelist").strip()
+        try:
+            default_kind = normalize_kind(raw_kind)
+        except ValueError as exc:
+            raise PipelineError(str(exc)) from exc
+        raw_text = payload.get("text")
+        raw_path = str(payload.get("path") or "").strip()
+
+        warnings: list[str] = []
+        entries: list[Entry] = []
+        if isinstance(raw_text, str) and raw_text.strip():
+            stripped = raw_text.strip()
+            try:
+                if stripped.startswith("{") or stripped.startswith("["):
+                    entries, warnings = _parse_entries_json(stripped, source="粘贴词库", default_kind=default_kind)
+                else:
+                    entries, warnings = _parse_entries_txt(stripped, default_kind=default_kind, source="粘贴词库")
+            except DictionaryError as exc:
+                raise PipelineError(str(exc)) from exc
+        else:
+            if not raw_path:
+                picked = pick_path(
+                    "file",
+                    title="选择要导入的词库文件",
+                    filters=[
+                        ("词库文件 (*.txt;*.csv;*.tsv;*.json)", "*.txt;*.csv;*.tsv;*.json"),
+                        ("文本文件 (*.txt)", "*.txt"),
+                        ("CSV 表格 (*.csv)", "*.csv"),
+                        ("JSON (*.json)", "*.json"),
+                        ("所有文件 (*.*)", "*.*"),
+                    ],
+                )
+                if picked.get("canceled") or not picked.get("path"):
+                    self._send_json(200, {"ok": True, "canceled": True, "added": 0, "updated": 0})
+                    return
+                raw_path = str(picked["path"]).strip()
+            file_path = Path(raw_path).expanduser()
+            if not file_path.is_file():
+                raise PipelineError(f"找不到词库文件：{file_path}")
+            try:
+                entries, warnings = load_entries_file(file_path, default_kind=default_kind)
+            except DictionaryError as exc:
+                raise PipelineError(str(exc)) from exc
+
+        if not entries:
+            raise PipelineError("未从导入内容中解析到有效词条" + (f"（{'；'.join(warnings[:3])}）" if warnings else ""))
+        _merged, added, updated = upsert_user_entries(entries, self.zh_server.user_dict_path)
+        snap = self._dictionaries_snapshot(extra_warnings=warnings)
+        snap["canceled"] = False
+        snap["added"] = added
+        snap["updated"] = updated
+        self._send_json(200, snap)
+
+    def _handle_dict_export(self, payload: dict[str, Any]) -> None:
+        raw_kind = str(payload.get("kind") or "all").strip()
+        fmt = str(payload.get("format") or "csv").strip().lower()
+        if fmt not in {"csv", "json", "txt"}:
+            raise PipelineError(f"不支持的导出格式：{fmt}（可选：csv / txt / json）")
+        entries, _warnings = load_user_entries(self.zh_server.user_dict_path)
+        if raw_kind and raw_kind.lower() != "all":
+            try:
+                norm_kind = normalize_kind(raw_kind)
+            except ValueError as exc:
+                raise PipelineError(str(exc)) from exc
+            filtered = [entry for entry in entries if entry.kind == norm_kind]
+            default_name = f"zhproof-dict-{norm_kind}.{fmt}"
+        else:
+            filtered = entries
+            default_name = f"zhproof-dict-all.{fmt}"
+
+        output_path = str(payload.get("output_path") or "").strip()
+        if not output_path:
+            picked = pick_path(
+                "save",
+                title="导出词库",
+                default_name=default_name,
+                default_ext=fmt,
+                filters=[
+                    ("CSV 表格 (*.csv)", "*.csv"),
+                    ("文本文件 (*.txt)", "*.txt"),
+                    ("JSON (*.json)", "*.json"),
+                ],
+            )
+            if picked.get("canceled") or not picked.get("path"):
+                self._send_json(200, {"ok": True, "canceled": True, "path": "", "count": 0})
+                return
+            output_path = str(picked["path"]).strip()
+        target = Path(output_path).expanduser()
+        if target.suffix.lower() not in {".csv", ".json", ".txt"}:
+            target = target.with_suffix(f".{fmt}")
+        export_fmt = target.suffix.lower().lstrip(".")
+        try:
+            write_entries_file(target, filtered, fmt=export_fmt)
+        except DictionaryError as exc:
+            raise PipelineError(str(exc)) from exc
+        self._send_json(200, {"ok": True, "canceled": False, "path": str(target), "count": len(filtered)})
+
     # ---------- system path picker & review rules ----------
     @staticmethod
     def _normalize_picker_filters(raw_filters: Any) -> list[tuple[str, str]] | None:
@@ -1294,6 +1591,7 @@ def create_server(
     token: str = "",
     prompts_path: str | Path | None = None,
     rag_db_path: str | Path | None = None,
+    user_dict_path: str | Path | None = None,
 ) -> ZhProofHTTPServer:
     if host not in {"127.0.0.1", "localhost", "::1"}:
         LOGGER.warning("当前服务建议只绑定 127.0.0.1，而不是 %s", host)
@@ -1303,6 +1601,7 @@ def create_server(
         token=token,
         prompts_path=prompts_path,
         rag_db_path=rag_db_path,
+        user_dict_path=user_dict_path,
     )
 
 

@@ -25,17 +25,71 @@ if getattr(sys, "frozen", False):
             DEFAULT_DATA_DIR = _frozen_data_dir
 DEFAULT_USER_DICT = Path.home() / ".zhproof" / "user_dict.json"
 
+DICT_KINDS = ("whitelist", "wrong", "sensitive", "term", "person_title")
+PROTECTION_KINDS = frozenset({"whitelist", "term", "person_title"})
+
+KIND_META: tuple[dict[str, str], ...] = (
+    {
+        "id": "whitelist",
+        "label": "正词",
+        "description": "保护正确写法，避免规则引擎和 AI 误改（白名单）。",
+    },
+    {
+        "id": "wrong",
+        "label": "错词",
+        "description": "维护常见错写及对应正词，命中后自动提示并支持一键替换。",
+    },
+    {
+        "id": "sensitive",
+        "label": "敏感词",
+        "description": "标记需谨慎核对或禁用的表述，可选填建议替换词。",
+    },
+    {
+        "id": "term",
+        "label": "术语",
+        "description": "保护专业术语和固定译法，校对时保持全文一致。",
+    },
+    {
+        "id": "person_title",
+        "label": "姓名职务",
+        "description": "保护人名不被误改，并提示 AI 核对姓名与规范职务一致。",
+    },
+)
+
 KIND_ALIASES = {
     "whitelist": "whitelist",
     "white": "whitelist",
+    "correct": "whitelist",
+    "正词": "whitelist",
     "白名单": "whitelist",
     "忽略": "whitelist",
     "ignore": "whitelist",
+    "wrong": "wrong",
+    "typo": "wrong",
+    "mistake": "wrong",
+    "error_word": "wrong",
+    "错词": "wrong",
+    "错别字": "wrong",
+    "sensitive": "sensitive",
+    "forbidden": "sensitive",
+    "ban": "sensitive",
+    "banned": "sensitive",
+    "敏感词": "sensitive",
+    "禁用词": "sensitive",
+    "违禁词": "sensitive",
     "term": "term",
+    "terminology": "term",
     "术语": "term",
     "专业术语": "term",
     "专业词": "term",
     "词表": "term",
+    "person_title": "person_title",
+    "person": "person_title",
+    "name_title": "person_title",
+    "title": "person_title",
+    "姓名职务": "person_title",
+    "人名职务": "person_title",
+    "姓名": "person_title",
 }
 
 MATCH_ALIASES = {
@@ -63,13 +117,36 @@ HEADER_ALIASES = {
     "word": "text",
     "term": "text",
     "phrase": "text",
+    "wrong": "text",
+    "name": "text",
     "词": "text",
     "词条": "text",
     "词语": "text",
     "文本": "text",
+    "错词": "text",
+    "敏感词": "text",
+    "姓名": "text",
     "type": "kind",
     "kind": "kind",
     "类型": "kind",
+    "replacement": "replacement",
+    "right": "replacement",
+    "correct": "replacement",
+    "suggest": "replacement",
+    "正词": "replacement",
+    "替换为": "replacement",
+    "建议替换为": "replacement",
+    "改为": "replacement",
+    "title": "title",
+    "role": "title",
+    "position": "title",
+    "职务": "title",
+    "头衔": "title",
+    "职称": "title",
+    "severity": "severity",
+    "level": "severity",
+    "级别": "severity",
+    "严重程度": "severity",
     "match": "match",
     "匹配": "match",
     "匹配方式": "match",
@@ -116,7 +193,7 @@ class PatternRuleSpec:
 
 @dataclass(frozen=True)
 class Entry:
-    """用户词库条目：白名单或专业术语，用于抑制误报。"""
+    """用户词库条目（五类：正词 / 错词 / 敏感词 / 术语 / 姓名职务）。"""
 
     text: str
     kind: str = "whitelist"
@@ -124,9 +201,12 @@ class Entry:
     rules: tuple[str, ...] = ()
     note: str = ""
     enabled: bool = True
+    replacement: str = ""
+    title: str = ""
+    severity: str = ""
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        payload: dict[str, Any] = {
             "text": self.text,
             "type": self.kind,
             "match": self.match,
@@ -134,6 +214,29 @@ class Entry:
             "note": self.note,
             "enabled": self.enabled,
         }
+        if self.replacement:
+            payload["replacement"] = self.replacement
+        if self.title:
+            payload["title"] = self.title
+        if self.severity:
+            payload["severity"] = self.severity
+        return payload
+
+
+def entry_api_dict(entry: Entry) -> dict[str, Any]:
+    """API 输出视图：始终包含统一字段，方便前端渲染。"""
+    return {
+        "text": entry.text,
+        "type": entry.kind,
+        "kind": entry.kind,
+        "match": entry.match,
+        "rules": list(entry.rules),
+        "note": entry.note,
+        "enabled": entry.enabled,
+        "replacement": entry.replacement,
+        "title": entry.title,
+        "severity": entry.severity,
+    }
 
 
 def _as_bool(value: Any, default: bool = True) -> bool:
@@ -334,6 +437,10 @@ def _build_entry(
     rules_value: Any,
     note_value: Any,
     enabled_value: Any,
+    replacement_value: Any = None,
+    title_value: Any = None,
+    severity_value: Any = None,
+    default_kind: str | None = None,
     where: str,
     warnings: list[str],
 ) -> Entry | None:
@@ -341,8 +448,9 @@ def _build_entry(
     if not text:
         warnings.append(f"{where} 缺少文本，已跳过。")
         return None
+    raw_kind = kind_value if kind_value not in (None, "") else (default_kind or "whitelist")
     try:
-        kind = normalize_kind(kind_value)
+        kind = normalize_kind(raw_kind)
     except ValueError:
         warnings.append(f"{where} 未知类型，已跳过。")
         return None
@@ -360,7 +468,25 @@ def _build_entry(
     rules = normalize_rules(rules_value)
     note = str(note_value or "").strip()
     enabled = _as_bool(enabled_value, True)
-    return Entry(text=text, kind=kind, match=match, rules=rules, note=note, enabled=enabled)
+    replacement = str(replacement_value or "").strip()
+    title = str(title_value or "").strip()
+    severity = ""
+    if severity_value not in (None, ""):
+        try:
+            severity = normalize_severity(str(severity_value))
+        except ValueError:
+            warnings.append(f"{where} 未知严重级别，已忽略。")
+    return Entry(
+        text=text,
+        kind=kind,
+        match=match,
+        rules=rules,
+        note=note,
+        enabled=enabled,
+        replacement=replacement,
+        title=title,
+        severity=severity,
+    )
 
 
 def _first_value(mapping: dict[str, Any], keys: Sequence[str]) -> Any:
@@ -371,7 +497,12 @@ def _first_value(mapping: dict[str, Any], keys: Sequence[str]) -> Any:
     return None
 
 
-def _parse_entries_json(text: str, source: str = "JSON 词库") -> tuple[list[Entry], list[str]]:
+def _parse_entries_json(
+    text: str,
+    source: str = "JSON 词库",
+    *,
+    default_kind: str | None = None,
+) -> tuple[list[Entry], list[str]]:
     try:
         data = json.loads(text)
     except json.JSONDecodeError as exc:
@@ -393,7 +524,7 @@ def _parse_entries_json(text: str, source: str = "JSON 词库") -> tuple[list[En
         if not isinstance(item, dict):
             warnings.append(f"{where} 不是对象，已跳过。")
             continue
-        text_value = _first_value(item, ["text", "word", "term", "phrase", "词", "词条", "文本"])
+        text_value = _first_value(item, ["text", "word", "term", "phrase", "wrong", "name", "词", "词条", "文本", "错词", "敏感词", "姓名"])
         entry = _build_entry(
             text_value=text_value,
             kind_value=_first_value(item, ["type", "kind", "类型"]),
@@ -401,6 +532,10 @@ def _parse_entries_json(text: str, source: str = "JSON 词库") -> tuple[list[En
             rules_value=_first_value(item, ["rules", "rule", "规则", "规则范围"]),
             note_value=_first_value(item, ["note", "备注", "说明"]),
             enabled_value=item.get("enabled", item.get("启用")),
+            replacement_value=_first_value(item, ["replacement", "right", "correct", "suggest", "正词", "替换为", "改为"]),
+            title_value=_first_value(item, ["title", "role", "position", "职务", "头衔", "职称"]),
+            severity_value=_first_value(item, ["severity", "level", "级别"]),
+            default_kind=default_kind,
             where=where,
             warnings=warnings,
         )
@@ -409,7 +544,13 @@ def _parse_entries_json(text: str, source: str = "JSON 词库") -> tuple[list[En
     return entries, warnings
 
 
-def _parse_entries_csv(text: str, delimiter: str = ",", source: str = "CSV 词库") -> tuple[list[Entry], list[str]]:
+def _parse_entries_csv(
+    text: str,
+    delimiter: str = ",",
+    source: str = "CSV 词库",
+    *,
+    default_kind: str | None = None,
+) -> tuple[list[Entry], list[str]]:
     reader = csv.DictReader(io.StringIO(text), delimiter=delimiter)
     if not reader.fieldnames:
         raise DictionaryError(f"{source} 不是有效的 CSV（缺少表头）。")
@@ -437,6 +578,114 @@ def _parse_entries_csv(text: str, delimiter: str = ",", source: str = "CSV 词�
             rules_value=cell("rules"),
             note_value=cell("note"),
             enabled_value=cell("enabled"),
+            replacement_value=cell("replacement"),
+            title_value=cell("title"),
+            severity_value=cell("severity"),
+            default_kind=default_kind,
+            where=where,
+            warnings=warnings,
+        )
+        if entry is not None:
+            entries.append(entry)
+    return entries, warnings
+
+
+_ARROW_SPLIT_RE = re.compile(r"\s*(?:->|=>|→)\s*")
+
+
+def _parse_entries_txt(
+    text: str,
+    *,
+    default_kind: str = "whitelist",
+    source: str = "TXT 词库",
+) -> tuple[list[Entry], list[str]]:
+    kind = normalize_kind(default_kind)
+    entries: list[Entry] = []
+    warnings: list[str] = []
+    for line_no, raw_line in enumerate(text.splitlines(), start=1):
+        line = raw_line.strip()
+        if not line or line.startswith("#") or line.startswith("//"):
+            continue
+        where = f"{source} 第 {line_no} 行"
+        word = ""
+        replacement = ""
+        title = ""
+        note = ""
+        if kind == "wrong":
+            if _ARROW_SPLIT_RE.search(line):
+                parts = _ARROW_SPLIT_RE.split(line, maxsplit=1)
+                word, replacement = parts[0].strip(), parts[1].strip()
+                if "\t" in replacement:
+                    replacement, note = [p.strip() for p in replacement.split("\t", 1)]
+            elif "\t" in line:
+                parts = [p.strip() for p in line.split("\t")]
+                word = parts[0]
+                replacement = parts[1] if len(parts) > 1 else ""
+                note = parts[2] if len(parts) > 2 else ""
+            elif "," in line or "，" in line:
+                parts = [p.strip() for p in re.split(r"[,，]", line, maxsplit=2)]
+                word = parts[0]
+                replacement = parts[1] if len(parts) > 1 else ""
+                note = parts[2] if len(parts) > 2 else ""
+            else:
+                warnings.append(f"{where} 错词缺少正词分隔符（如 错词->正词），已跳过。")
+                continue
+            if not word or not replacement:
+                warnings.append(f"{where} 错词或正词为空，已跳过。")
+                continue
+        elif kind == "sensitive":
+            if _ARROW_SPLIT_RE.search(line):
+                parts = _ARROW_SPLIT_RE.split(line, maxsplit=1)
+                word, replacement = parts[0].strip(), parts[1].strip()
+                if "\t" in replacement:
+                    replacement, note = [p.strip() for p in replacement.split("\t", 1)]
+            elif "\t" in line:
+                parts = [p.strip() for p in line.split("\t")]
+                word = parts[0]
+                replacement = parts[1] if len(parts) > 1 else ""
+                note = parts[2] if len(parts) > 2 else ""
+            else:
+                word = line
+        elif kind == "person_title":
+            if "\t" in line:
+                parts = [p.strip() for p in line.split("\t")]
+                word = parts[0]
+                title = parts[1] if len(parts) > 1 else ""
+                note = parts[2] if len(parts) > 2 else ""
+            elif ":" in line or "：" in line:
+                parts = [p.strip() for p in re.split(r"[:：]", line, maxsplit=1)]
+                word, title = parts[0], parts[1]
+            elif "," in line or "，" in line:
+                parts = [p.strip() for p in re.split(r"[,，]", line, maxsplit=2)]
+                word = parts[0]
+                title = parts[1] if len(parts) > 1 else ""
+                note = parts[2] if len(parts) > 2 else ""
+            else:
+                ws_parts = re.split(r"\s+", line, maxsplit=1)
+                if len(ws_parts) == 2:
+                    word, title = ws_parts[0].strip(), ws_parts[1].strip()
+                else:
+                    warnings.append(f"{where} 姓名职务缺少职务信息（如 姓名\t职务），已跳过。")
+                    continue
+            if not word or not title:
+                warnings.append(f"{where} 姓名或职务为空，已跳过。")
+                continue
+        else:
+            if "\t" in line:
+                parts = [p.strip() for p in line.split("\t", 1)]
+                word, note = parts[0], parts[1]
+            else:
+                word = line
+        entry = _build_entry(
+            text_value=word,
+            kind_value=kind,
+            match_value="substring",
+            rules_value=(),
+            note_value=note,
+            enabled_value=True,
+            replacement_value=replacement,
+            title_value=title,
+            default_kind=kind,
             where=where,
             warnings=warnings,
         )
@@ -472,43 +721,66 @@ def merge_entries(base: Iterable[Entry], incoming: Iterable[Entry]) -> tuple[lis
     return result, added, updated
 
 
-def load_entries_file(path: str | Path) -> tuple[list[Entry], list[str]]:
+def load_entries_file(path: str | Path, *, default_kind: str | None = None) -> tuple[list[Entry], list[str]]:
     p = Path(path)
     text, warnings = _read_text_file(p)
     suffix = p.suffix.lower()
     if suffix == ".json":
-        entries, extra_warnings = _parse_entries_json(text, source=p.name)
+        entries, extra_warnings = _parse_entries_json(text, source=p.name, default_kind=default_kind)
     elif suffix in {".csv", ".tsv"}:
         entries, extra_warnings = _parse_entries_csv(
             text,
             delimiter="\t" if suffix == ".tsv" else ",",
             source=p.name,
+            default_kind=default_kind,
+        )
+    elif suffix == ".txt":
+        entries, extra_warnings = _parse_entries_txt(
+            text,
+            default_kind=default_kind or "whitelist",
+            source=p.name,
         )
     else:
         try:
-            entries, extra_warnings = _parse_entries_json(text, source=p.name)
+            entries, extra_warnings = _parse_entries_json(text, source=p.name, default_kind=default_kind)
         except DictionaryError:
-            entries, extra_warnings = _parse_entries_csv(text, source=p.name)
-            warnings.append(f"{p.name} 扩展名未知，按 CSV 尝试解析。")
+            try:
+                entries, extra_warnings = _parse_entries_csv(text, source=p.name, default_kind=default_kind)
+                warnings.append(f"{p.name} 扩展名未知，按 CSV 尝试解析。")
+            except DictionaryError:
+                entries, extra_warnings = _parse_entries_txt(
+                    text,
+                    default_kind=default_kind or "whitelist",
+                    source=p.name,
+                )
+                warnings.append(f"{p.name} 扩展名未知，按 TXT 尝试解析。")
     return dedupe_entries(entries), warnings + extra_warnings
 
 
 def write_entries_file(path: str | Path, entries: Iterable[Entry], fmt: str | None = None) -> None:
     p = Path(path)
     if fmt is None:
-        fmt = "csv" if p.suffix.lower() in {".csv", ".tsv"} else "json"
+        suffix = p.suffix.lower()
+        if suffix in {".csv", ".tsv"}:
+            fmt = "csv"
+        elif suffix == ".txt":
+            fmt = "txt"
+        else:
+            fmt = "json"
     fmt = fmt.lower()
     entries = list(entries)
 
     if fmt == "csv":
         buffer = io.StringIO()
         writer = csv.writer(buffer, lineterminator="\r\n")
-        writer.writerow(["text", "type", "match", "rules", "note", "enabled"])
+        writer.writerow(["text", "type", "replacement", "title", "match", "rules", "note", "enabled"])
         for entry in entries:
             writer.writerow(
                 [
                     entry.text,
                     entry.kind,
+                    entry.replacement,
+                    entry.title,
                     entry.match,
                     ";".join(entry.rules),
                     entry.note,
@@ -516,12 +788,138 @@ def write_entries_file(path: str | Path, entries: Iterable[Entry], fmt: str | No
                 ]
             )
         data = buffer.getvalue().encode("utf-8-sig")
+    elif fmt == "txt":
+        lines: list[str] = []
+        for entry in entries:
+            if entry.kind == "wrong":
+                line = f"{entry.text}->{entry.replacement}"
+                if entry.note:
+                    line += f"\t{entry.note}"
+            elif entry.kind == "sensitive":
+                line = f"{entry.text}->{entry.replacement}" if entry.replacement else entry.text
+                if entry.note:
+                    line += f"\t{entry.note}"
+            elif entry.kind == "person_title":
+                line = f"{entry.text}\t{entry.title}"
+                if entry.note:
+                    line += f"\t{entry.note}"
+            else:
+                line = f"{entry.text}\t{entry.note}" if entry.note else entry.text
+            lines.append(line)
+        data = ("\n".join(lines) + ("\n" if lines else "")).encode("utf-8")
     elif fmt == "json":
         payload = {"version": 1, "entries": [entry.to_dict() for entry in entries]}
         data = (json.dumps(payload, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
     else:
-        raise DictionaryError(f"未知导出格式：{fmt}（仅支持 json/csv）")
+        raise DictionaryError(f"未知导出格式：{fmt}（仅支持 json/csv/txt）")
     _atomic_write(p, data)
+
+
+def load_user_entries(user_file: str | Path | None = None) -> tuple[list[Entry], list[str]]:
+    path = Path(user_file).expanduser() if user_file else DEFAULT_USER_DICT
+    if not path.is_file():
+        return [], []
+    return load_entries_file(path)
+
+
+def save_user_entries(entries: Iterable[Entry], user_file: str | Path | None = None) -> Path:
+    path = Path(user_file).expanduser() if user_file else DEFAULT_USER_DICT
+    write_entries_file(path, dedupe_entries(entries), fmt="json")
+    return path
+
+
+def upsert_user_entries(
+    incoming: Iterable[Entry],
+    user_file: str | Path | None = None,
+) -> tuple[list[Entry], int, int]:
+    existing, _warnings = load_user_entries(user_file)
+    merged, added, updated = merge_entries(existing, incoming)
+    save_user_entries(merged, user_file)
+    return merged, added, updated
+
+
+def delete_user_entries(
+    targets: Iterable[dict[str, Any]],
+    user_file: str | Path | None = None,
+) -> tuple[list[Entry], int]:
+    existing, _warnings = load_user_entries(user_file)
+    target_keys: list[tuple[str, str, str | None]] = []
+    for item in targets:
+        if not isinstance(item, dict):
+            continue
+        text = str(item.get("text") or "").strip()
+        if not text:
+            continue
+        raw_kind = item.get("type") if item.get("type") not in (None, "") else item.get("kind")
+        kind = normalize_kind(str(raw_kind)) if raw_kind not in (None, "") else ""
+        raw_match = item.get("match")
+        match = normalize_match(str(raw_match)) if raw_match not in (None, "") else None
+        target_keys.append((text, kind, match))
+
+    if not target_keys:
+        return existing, 0
+
+    kept: list[Entry] = []
+    deleted = 0
+    for entry in existing:
+        matched = False
+        for t_text, t_kind, t_match in target_keys:
+            if entry.text != t_text:
+                continue
+            if t_kind and entry.kind != t_kind:
+                continue
+            if t_match is not None and entry.match != t_match:
+                continue
+            matched = True
+            break
+        if matched:
+            deleted += 1
+        else:
+            kept.append(entry)
+    if deleted:
+        save_user_entries(kept, user_file)
+    return kept, deleted
+
+
+def toggle_user_entry(
+    text: str,
+    kind: str,
+    enabled: bool,
+    *,
+    match: str | None = None,
+    user_file: str | Path | None = None,
+) -> tuple[list[Entry], bool]:
+    existing, _warnings = load_user_entries(user_file)
+    norm_kind = normalize_kind(kind)
+    norm_match = normalize_match(match) if match not in (None, "") else None
+    target_text = str(text or "").strip()
+    changed = False
+    updated_list: list[Entry] = []
+    for entry in existing:
+        if (
+            entry.text == target_text
+            and entry.kind == norm_kind
+            and (norm_match is None or entry.match == norm_match)
+        ):
+            updated_list.append(
+                Entry(
+                    text=entry.text,
+                    kind=entry.kind,
+                    match=entry.match,
+                    rules=entry.rules,
+                    note=entry.note,
+                    enabled=bool(enabled),
+                    replacement=entry.replacement,
+                    title=entry.title,
+                    severity=entry.severity,
+                )
+            )
+            changed = True
+        else:
+            updated_list.append(entry)
+    if changed:
+        save_user_entries(updated_list, user_file)
+    return updated_list, changed
 
 
 class DictionaryStore:
@@ -602,6 +1000,22 @@ class DictionaryStore:
     @property
     def entries(self) -> list[Entry]:
         return [*self.builtin_entries, *self.user_entries, *self.extra_entries]
+
+    @property
+    def protection_entries(self) -> list[Entry]:
+        return [e for e in self.entries if e.enabled and e.kind in PROTECTION_KINDS]
+
+    @property
+    def wrong_entries(self) -> list[Entry]:
+        return [e for e in self.entries if e.enabled and e.kind == "wrong"]
+
+    @property
+    def sensitive_entries(self) -> list[Entry]:
+        return [e for e in self.entries if e.enabled and e.kind == "sensitive"]
+
+    @property
+    def person_title_entries(self) -> list[Entry]:
+        return [e for e in self.entries if e.enabled and e.kind == "person_title"]
 
     def source_info(self) -> dict[str, Any]:
         return {

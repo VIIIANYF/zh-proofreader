@@ -1,6 +1,6 @@
 // 任务窗格/功能区共享的入口逻辑。
-var ZHPROOF_TASKPANE_VERSION = "0.5.4-beta2";
-var ZHPROOF_STUDIO_SECTIONS = ["prompts", "kb", "providers", "embedding", "service", "review"];
+var ZHPROOF_TASKPANE_VERSION = "0.5.4-beta3";
+var ZHPROOF_STUDIO_SECTIONS = ["dictionaries", "prompts", "kb", "providers", "embedding", "service", "review"];
 
 function OnAddinLoad(ribbonUI) {
     if (typeof window.Application !== "object" || !window.Application) {
@@ -130,6 +130,9 @@ function OnAction(control) {
         toggleZhProofTaskPane();
         return true;
     }
+    if (id === "btnOpenDictionaries") {
+        return showZhProofStudio("dictionaries");
+    }
     if (id === "btnOpenPromptsKb") {
         return showZhProofStudio("prompts");
     }
@@ -162,6 +165,8 @@ function GetImage(control) {
             return "images/proof-full.svg";
         case "btnScienceReview":
             return "images/science-review.svg";
+        case "btnOpenDictionaries":
+            return "images/dictionaries.svg";
         case "btnOpenPromptsKb":
             return "images/prompts-kb.svg";
         case "btnOpenSettings":

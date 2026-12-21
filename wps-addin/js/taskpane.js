@@ -5,10 +5,10 @@
     var wps = window.ZhProofWps || {};
     var icons = window.ZhProofIcons || {};
 
-    var PANEL_VERSION = "0.5.4-beta2";
+    var PANEL_VERSION = "0.5.4-beta3";
     var IS_STUDIO = Boolean(document.body && document.body.getAttribute("data-page") === "studio");
     var SYNC_REV_KEY = "zhproof.sync_rev";
-    var STUDIO_SECTIONS = ["prompts", "kb", "providers", "embedding", "service", "review"];
+    var STUDIO_SECTIONS = ["dictionaries", "prompts", "kb", "providers", "embedding", "service", "review"];
     var DEFAULT_SERVICE_URL = "http://127.0.0.1:8765";
     var DEFAULT_PROMPT_ID = "journal_full_context";
     var CHECK_KEYS = [
@@ -71,6 +71,14 @@
         review: { custom_rules_path: "" },
         customRules: null,
         reviewConfigLoaded: false,
+        dictEntries: [],
+        dictCounts: { whitelist: 0, wrong: 0, sensitive: 0, term: 0, person_title: 0, total: 0 },
+        dictKind: "whitelist",
+        dictSearch: "",
+        dictSelected: {},
+        dictEditing: null,
+        dictUserFile: "",
+        dictionariesLoaded: false,
         wpsBusy: false,
         _lastRevisionBadgeCount: null,
         _lastSyncRev: "",
@@ -645,6 +653,7 @@
             if (IS_STUDIO) {
                 loaders.push(soft(loadEmbeddingConfig()));
                 loaders.push(soft(loadReviewConfig()));
+                loaders.push(soft(loadDictionaries()));
             }
             return Promise.all(loaders).then(function () {
                 if (!IS_STUDIO) {
@@ -714,7 +723,9 @@
         } catch (error) {
             // 忽略。
         }
-        if (target === "prompts" && !state.prompts.length) {
+        if (target === "dictionaries" && !state.dictionariesLoaded) {
+            soft(loadDictionaries());
+        } else if (target === "prompts" && !state.prompts.length) {
             soft(loadPrompts());
         } else if (target === "kb" && !state.kbs.length) {
             soft(loadKbs());
@@ -3348,6 +3359,18 @@
         });
         actions.appendChild(ignoreBtn);
 
+        if ((item.original || "").trim()) {
+            var whiteBtn = document.createElement("button");
+            whiteBtn.type = "button";
+            whiteBtn.className = "mini ghost";
+            whiteBtn.title = "将「" + (item.original || "").trim() + "」加入正词库并忽略本次提示";
+            setBtn(whiteBtn, "bookmark", "加正词", { size: "xs" });
+            whiteBtn.addEventListener("click", function () {
+                addItemToWhitelist(item);
+            });
+            actions.appendChild(whiteBtn);
+        }
+
         var applyBtn = document.createElement("button");
         applyBtn.type = "button";
         applyBtn.className = "mini";
@@ -4658,6 +4681,514 @@
         }
     }
 
+    // ------------------------------------------------------------------
+    // 词库管理（五类：正词 / 错词 / 敏感词 / 术语 / 姓名职务）
+    // ------------------------------------------------------------------
+
+    var DICT_KIND_META = {
+        whitelist: {
+            label: "正词",
+            desc: "保护正确写法，避免规则引擎和 AI 误改（白名单）。",
+            textLabel: "正词",
+            textPlaceholder: "输入需要保护的正确词条",
+            pasteHint: "每行一条正词；可选用 Tab 分隔备注（例：词条\t备注）。",
+            pastePlaceholder: "例如：\n中科院\n白皮书\t固定专有表述"
+        },
+        wrong: {
+            label: "错词",
+            desc: "维护常见错写及对应正词，命中后自动提示并支持一键替换。",
+            textLabel: "错词",
+            textPlaceholder: "输入错误写法",
+            pasteHint: "每行一条，用 -> / → / Tab / 逗号 分隔错词与正词。",
+            pastePlaceholder: "例如：\n既使->即使\n必需\t必须\t副词搭配"
+        },
+        sensitive: {
+            label: "敏感词",
+            desc: "标记需谨慎核对或禁用的表述，可选填建议替换词。",
+            textLabel: "敏感词",
+            textPlaceholder: "输入需提醒的敏感词或禁用词",
+            pasteHint: "每行一条；可选用 -> 填写建议替换词（例：禁用词->替代词）。",
+            pastePlaceholder: "例如：\n内部机密\n某绝对化表述->更严谨表述"
+        },
+        term: {
+            label: "术语",
+            desc: "保护专业术语和固定译法，校对时保持全文一致。",
+            textLabel: "术语",
+            textPlaceholder: "输入专业术语或固定缩略语",
+            pasteHint: "每行一条术语；可选用 Tab 分隔备注。",
+            pastePlaceholder: "例如：\nCronbach's α\nRAG\t检索增强生成"
+        },
+        person_title: {
+            label: "姓名职务",
+            desc: "保护人名不被误改，并提示 AI 核对姓名与规范职务一致。",
+            textLabel: "姓名",
+            textPlaceholder: "输入人名",
+            pasteHint: "每行一条，用 Tab / 冒号 / 逗号 / 空格 分隔姓名与职务。",
+            pastePlaceholder: "例如：\n张明\t总编辑\n李华：研究员"
+        }
+    };
+
+    var DICT_MATCH_LABELS = {
+        substring: "包含",
+        word: "词边界",
+        regex: "正则"
+    };
+
+    function dictEntryKey(entry) {
+        return String(entry.kind || entry.type || "whitelist") + "\u0000" +
+            String(entry.text || "") + "\u0000" +
+            String(entry.match || "substring");
+    }
+
+    function applyDictionarySnapshot(data) {
+        state.dictEntries = Array.isArray(data && data.entries) ? data.entries : [];
+        state.dictCounts = (data && data.counts) || {
+            whitelist: 0, wrong: 0, sensitive: 0, term: 0, person_title: 0, total: 0
+        };
+        state.dictUserFile = String((data && data.user_file) || "");
+        state.dictionariesLoaded = true;
+        renderDictionaries();
+    }
+
+    function loadDictionaries() {
+        return apiRequest("/dictionaries").then(function (data) {
+            applyDictionarySnapshot(data);
+            return data;
+        });
+    }
+
+    function addItemToWhitelist(item) {
+        var word = String((item && item.original) || "").trim();
+        if (!word) {
+            return;
+        }
+        apiRequest("/dictionaries/save", {
+            method: "POST",
+            body: { text: word, type: "whitelist", match: "substring", note: "从校对结果快捷添加" }
+        }).then(function () {
+            notifyConfigChanged("dictionaries");
+            setStatus("已将「" + word + "」加入正词库并忽略本次提示。", "success");
+            toast("已加入正词库", "success");
+            ignoreProofItem(item);
+        }).catch(function (error) {
+            setStatus("加入正词库失败：" + errorMessage(error), "error");
+            toast("加入正词库失败", "error");
+        });
+    }
+
+    function getVisibleDictEntries() {
+        var kind = state.dictKind || "whitelist";
+        var q = String(state.dictSearch || "").trim().toLowerCase();
+        return state.dictEntries.filter(function (entry) {
+            var eKind = entry.kind || entry.type || "whitelist";
+            if (eKind !== kind) {
+                return false;
+            }
+            if (!q) {
+                return true;
+            }
+            return String(entry.text || "").toLowerCase().indexOf(q) !== -1 ||
+                String(entry.replacement || "").toLowerCase().indexOf(q) !== -1 ||
+                String(entry.title || "").toLowerCase().indexOf(q) !== -1 ||
+                String(entry.note || "").toLowerCase().indexOf(q) !== -1;
+        });
+    }
+
+    function updateDictEditorLabels() {
+        var kind = state.dictKind || "whitelist";
+        var meta = DICT_KIND_META[kind] || DICT_KIND_META.whitelist;
+        if ($("dictCategoryDesc")) {
+            $("dictCategoryDesc").textContent = meta.desc;
+        }
+        if ($("dictInputTextLabel")) {
+            $("dictInputTextLabel").textContent = meta.textLabel;
+        }
+        if ($("dictInputText")) {
+            $("dictInputText").placeholder = meta.textPlaceholder;
+        }
+        if ($("dictPasteHint")) {
+            $("dictPasteHint").textContent = meta.pasteHint;
+        }
+        if ($("dictPasteInput")) {
+            $("dictPasteInput").placeholder = meta.pastePlaceholder;
+        }
+        var repWrap = $("dictReplacementWrap");
+        var repLabel = $("dictInputReplacementLabel");
+        var repInput = $("dictInputReplacement");
+        if (repWrap) {
+            if (kind === "wrong" || kind === "sensitive") {
+                repWrap.classList.remove("hidden");
+                if (repLabel) {
+                    repLabel.textContent = kind === "wrong" ? "改为正词" : "建议替换";
+                }
+                if (repInput) {
+                    repInput.placeholder = kind === "wrong" ? "必填：正确的写法" : "可选：建议替换表述";
+                }
+            } else {
+                repWrap.classList.add("hidden");
+            }
+        }
+        var titleWrap = $("dictTitleWrap");
+        if (titleWrap) {
+            titleWrap.classList.toggle("hidden", kind !== "person_title");
+        }
+    }
+
+    function switchDictKind(kind) {
+        if (!DICT_KIND_META[kind]) {
+            kind = "whitelist";
+        }
+        state.dictKind = kind;
+        state.dictSelected = {};
+        state.dictEditing = null;
+        if ($("dictEditorForm")) {
+            $("dictEditorForm").classList.add("hidden");
+        }
+        var tabs = document.querySelectorAll("#dictCategoryTabs .dict-tab");
+        for (var i = 0; i < tabs.length; i += 1) {
+            var active = tabs[i].getAttribute("data-dict-kind") === kind;
+            tabs[i].classList.toggle("active", active);
+            tabs[i].setAttribute("aria-selected", active ? "true" : "false");
+        }
+        updateDictEditorLabels();
+        renderDictionaries();
+    }
+
+    function openDictEditor(entry) {
+        var form = $("dictEditorForm");
+        if (!form) {
+            return;
+        }
+        state.dictEditing = entry ? {
+            old_text: entry.text || "",
+            old_kind: entry.kind || entry.type || state.dictKind,
+            old_match: entry.match || "substring"
+        } : null;
+        updateDictEditorLabels();
+        if ($("dictInputText")) {
+            $("dictInputText").value = entry ? (entry.text || "") : "";
+        }
+        if ($("dictInputReplacement")) {
+            $("dictInputReplacement").value = entry ? (entry.replacement || "") : "";
+        }
+        if ($("dictInputTitle")) {
+            $("dictInputTitle").value = entry ? (entry.title || "") : "";
+        }
+        if ($("dictInputMatch")) {
+            $("dictInputMatch").value = entry ? (entry.match || "substring") : "substring";
+        }
+        if ($("dictInputNote")) {
+            $("dictInputNote").value = entry ? (entry.note || "") : "";
+        }
+        if ($("dictPasteBox")) {
+            $("dictPasteBox").classList.add("hidden");
+        }
+        form.classList.remove("hidden");
+        if ($("dictInputText")) {
+            $("dictInputText").focus();
+        }
+    }
+
+    function closeDictEditor() {
+        state.dictEditing = null;
+        if ($("dictEditorForm")) {
+            $("dictEditorForm").classList.add("hidden");
+        }
+    }
+
+    function saveDictEntry() {
+        var kind = state.dictKind || "whitelist";
+        var text = ($("dictInputText") && $("dictInputText").value || "").trim();
+        var replacement = ($("dictInputReplacement") && $("dictInputReplacement").value || "").trim();
+        var title = ($("dictInputTitle") && $("dictInputTitle").value || "").trim();
+        var match = ($("dictInputMatch") && $("dictInputMatch").value) || "substring";
+        var note = ($("dictInputNote") && $("dictInputNote").value || "").trim();
+        if (!text) {
+            setStatus("请填写词条内容。", "error");
+            toast("词条内容不能为空", "error");
+            return;
+        }
+        if (kind === "wrong" && !replacement) {
+            setStatus("错词必须填写对应的正词。", "error");
+            toast("请填写改为正词", "error");
+            return;
+        }
+        if (kind === "person_title" && !title) {
+            setStatus("姓名职务必须填写规范职务。", "error");
+            toast("请填写规范职务", "error");
+            return;
+        }
+        var payload = {
+            text: text,
+            type: kind,
+            match: match,
+            note: note,
+            enabled: true
+        };
+        if (kind === "wrong" || kind === "sensitive") {
+            payload.replacement = replacement;
+        }
+        if (kind === "person_title") {
+            payload.title = title;
+        }
+        if (state.dictEditing) {
+            payload.old_text = state.dictEditing.old_text;
+            payload.old_kind = state.dictEditing.old_kind;
+            payload.old_match = state.dictEditing.old_match;
+        }
+        apiRequest("/dictionaries/save", {
+            method: "POST",
+            body: payload
+        }).then(function (data) {
+            applyDictionarySnapshot(data);
+            closeDictEditor();
+            notifyConfigChanged("dictionaries");
+            setStatus("词条已保存：" + text, "success");
+            toast("词条已保存", "success");
+        }).catch(function (error) {
+            setStatus("保存词条失败：" + errorMessage(error), "error");
+            toast("保存失败", "error");
+        });
+    }
+
+    function deleteDictEntries(items) {
+        if (!items || !items.length) {
+            return;
+        }
+        apiRequest("/dictionaries/delete", {
+            method: "POST",
+            body: { items: items }
+        }).then(function (data) {
+            state.dictSelected = {};
+            applyDictionarySnapshot(data);
+            notifyConfigChanged("dictionaries");
+            var deleted = data.deleted || items.length;
+            setStatus("已删除 " + deleted + " 条词条。", "success");
+            toast("已删除 " + deleted + " 条", "success");
+        }).catch(function (error) {
+            setStatus("删除词条失败：" + errorMessage(error), "error");
+            toast("删除失败", "error");
+        });
+    }
+
+    function toggleDictEntry(entry) {
+        var nextEnabled = entry.enabled === false;
+        apiRequest("/dictionaries/toggle", {
+            method: "POST",
+            body: {
+                text: entry.text,
+                type: entry.kind || entry.type || state.dictKind,
+                match: entry.match || "substring",
+                enabled: nextEnabled
+            }
+        }).then(function (data) {
+            applyDictionarySnapshot(data);
+            notifyConfigChanged("dictionaries");
+            setStatus((nextEnabled ? "已启用：" : "已停用：") + entry.text, "success");
+        }).catch(function (error) {
+            setStatus("切换词条状态失败：" + errorMessage(error), "error");
+            toast("操作失败", "error");
+        });
+    }
+
+    function importDictFile() {
+        apiRequest("/dictionaries/import", {
+            method: "POST",
+            body: { kind: state.dictKind || "whitelist" }
+        }).then(function (data) {
+            if (data && data.canceled) {
+                return;
+            }
+            applyDictionarySnapshot(data);
+            notifyConfigChanged("dictionaries");
+            var msg = "导入完成：新增 " + (data.added || 0) + " 条，覆盖 " + (data.updated || 0) + " 条";
+            if (data.warnings && data.warnings.length) {
+                msg += "（" + data.warnings.length + " 条跳过/提示）";
+            }
+            setStatus(msg, data.warnings && data.warnings.length ? "warning" : "success");
+            toast("词库已导入", "success");
+        }).catch(function (error) {
+            setStatus("导入词库失败：" + errorMessage(error), "error");
+            toast("导入失败", "error");
+        });
+    }
+
+    function importDictPaste() {
+        var input = $("dictPasteInput");
+        var text = input ? (input.value || "").trim() : "";
+        if (!text) {
+            setStatus("请先粘贴要导入的词条文本。", "error");
+            toast("请粘贴词条", "error");
+            return;
+        }
+        apiRequest("/dictionaries/import", {
+            method: "POST",
+            body: { kind: state.dictKind || "whitelist", text: text }
+        }).then(function (data) {
+            if (input) {
+                input.value = "";
+            }
+            if ($("dictPasteBox")) {
+                $("dictPasteBox").classList.add("hidden");
+            }
+            applyDictionarySnapshot(data);
+            notifyConfigChanged("dictionaries");
+            var msg = "批量导入完成：新增 " + (data.added || 0) + " 条，覆盖 " + (data.updated || 0) + " 条";
+            setStatus(msg, data.warnings && data.warnings.length ? "warning" : "success");
+            toast("批量导入成功", "success");
+        }).catch(function (error) {
+            setStatus("批量导入失败：" + errorMessage(error), "error");
+            toast("批量导入失败", "error");
+        });
+    }
+
+    function exportDictFile() {
+        apiRequest("/dictionaries/export", {
+            method: "POST",
+            body: { kind: state.dictKind || "whitelist", format: "csv" }
+        }).then(function (data) {
+            if (data && data.canceled) {
+                return;
+            }
+            setStatus("词库已导出（" + (data.count || 0) + " 条）：" + (data.path || ""), "success");
+            toast("词库已导出", "success");
+        }).catch(function (error) {
+            setStatus("导出词库失败：" + errorMessage(error), "error");
+            toast("导出失败", "error");
+        });
+    }
+
+    function renderDictionaries() {
+        var kinds = ["whitelist", "wrong", "sensitive", "term", "person_title"];
+        for (var k = 0; k < kinds.length; k += 1) {
+            var countEl = $("dictCount-" + kinds[k]);
+            if (countEl) {
+                countEl.textContent = String((state.dictCounts && state.dictCounts[kinds[k]]) || 0);
+            }
+        }
+        updateDictEditorLabels();
+        var metaEl = $("dictMetaHint");
+        if (metaEl) {
+            metaEl.textContent = state.dictUserFile
+                ? ("本地词库文件：" + state.dictUserFile + " · 共 " + ((state.dictCounts && state.dictCounts.total) || 0) + " 条")
+                : "";
+        }
+        var listEl = $("dictList");
+        if (!listEl) {
+            return;
+        }
+        var visible = getVisibleDictEntries();
+        var selectedKeys = {};
+        var selectedCount = 0;
+        for (var i = 0; i < visible.length; i += 1) {
+            var key = dictEntryKey(visible[i]);
+            if (state.dictSelected[key]) {
+                selectedKeys[key] = true;
+                selectedCount += 1;
+            }
+        }
+        state.dictSelected = selectedKeys;
+        var selectAllEl = $("dictSelectAll");
+        if (selectAllEl) {
+            selectAllEl.checked = visible.length > 0 && selectedCount === visible.length;
+        }
+        if ($("dictSelectLabel")) {
+            $("dictSelectLabel").textContent = "全部 (" + selectedCount + "/" + visible.length + ")";
+        }
+        if ($("btnDictBatchDelete")) {
+            $("btnDictBatchDelete").disabled = selectedCount === 0;
+        }
+
+        listEl.innerHTML = "";
+        if (!visible.length) {
+            var emptyText = state.dictSearch
+                ? "未找到匹配的词条。"
+                : "当前分类暂无词条，可点击「添加」「批量粘贴」或「导入文件」。";
+            listEl.appendChild(makeDiv("dict-empty", emptyText));
+            return;
+        }
+
+        visible.forEach(function (entry) {
+            var rowKey = dictEntryKey(entry);
+            var row = makeDiv("dict-row" + (entry.enabled === false ? " disabled" : ""), "");
+
+            var cb = document.createElement("input");
+            cb.type = "checkbox";
+            cb.checked = Boolean(state.dictSelected[rowKey]);
+            cb.addEventListener("change", function () {
+                if (cb.checked) {
+                    state.dictSelected[rowKey] = true;
+                } else {
+                    delete state.dictSelected[rowKey];
+                }
+                renderDictionaries();
+            });
+            row.appendChild(cb);
+
+            var main = makeDiv("dict-row-main", "");
+            var titleRow = makeDiv("dict-row-title", "");
+            titleRow.appendChild(makeSpan("dict-word", entry.text || ""));
+            if (entry.replacement) {
+                titleRow.appendChild(makeSpan("dict-arrow", "→"));
+                titleRow.appendChild(makeSpan("dict-target", entry.replacement));
+            }
+            if (entry.title) {
+                titleRow.appendChild(makeSpan("dict-arrow", "·"));
+                titleRow.appendChild(makeSpan("dict-target", entry.title));
+            }
+            main.appendChild(titleRow);
+
+            var metaRow = makeDiv("dict-row-meta", "");
+            metaRow.appendChild(makeSpan("dict-badge", DICT_MATCH_LABELS[entry.match] || "包含"));
+            if (entry.enabled === false) {
+                metaRow.appendChild(makeSpan("dict-badge", "已停用"));
+            }
+            if (entry.note) {
+                metaRow.appendChild(makeSpan("", entry.note));
+            }
+            main.appendChild(metaRow);
+            row.appendChild(main);
+
+            var actions = makeDiv("dict-row-actions", "");
+            var toggleBtn = document.createElement("button");
+            toggleBtn.type = "button";
+            toggleBtn.className = "icon-btn subtle";
+            toggleBtn.title = entry.enabled === false ? "启用词条" : "停用词条";
+            toggleBtn.appendChild(icons.el(entry.enabled === false ? "eye-off" : "eye", { size: "xs" }));
+            toggleBtn.addEventListener("click", function () {
+                toggleDictEntry(entry);
+            });
+            actions.appendChild(toggleBtn);
+
+            var editBtn = document.createElement("button");
+            editBtn.type = "button";
+            editBtn.className = "icon-btn subtle";
+            editBtn.title = "编辑词条";
+            editBtn.appendChild(icons.el("sliders", { size: "xs" }));
+            editBtn.addEventListener("click", function () {
+                openDictEditor(entry);
+            });
+            actions.appendChild(editBtn);
+
+            var delBtn = document.createElement("button");
+            delBtn.type = "button";
+            delBtn.className = "icon-btn danger";
+            delBtn.title = "删除词条";
+            delBtn.appendChild(icons.el("trash-2", { size: "xs" }));
+            delBtn.addEventListener("click", function () {
+                deleteDictEntries([{
+                    text: entry.text,
+                    type: entry.kind || entry.type || state.dictKind,
+                    match: entry.match || "substring"
+                }]);
+            });
+            actions.appendChild(delBtn);
+
+            row.appendChild(actions);
+            listEl.appendChild(row);
+        });
+    }
+
     function customRulesSourceLabel(source) {
         if (source === "custom_file") {
             return "已加载自定义规则文件";
@@ -5915,6 +6446,75 @@
         on("btnSaveReviewConfig", "click", saveReviewConfig);
         on("btnResetReviewRules", "click", resetCustomReviewRules);
         on("btnExportReviewTemplate", "click", exportReviewRulesTemplate);
+
+        // 词库管理
+        var dictTabs = document.querySelectorAll("#dictCategoryTabs .dict-tab");
+        for (var dt = 0; dt < dictTabs.length; dt += 1) {
+            (function (btn) {
+                btn.addEventListener("click", function () {
+                    switchDictKind(btn.getAttribute("data-dict-kind"));
+                });
+            })(dictTabs[dt]);
+        }
+        on("dictSearchInput", "input", function () {
+            state.dictSearch = ($("dictSearchInput") && $("dictSearchInput").value) || "";
+            renderDictionaries();
+        });
+        on("dictSelectAll", "change", function () {
+            var checked = Boolean($("dictSelectAll") && $("dictSelectAll").checked);
+            var visible = getVisibleDictEntries();
+            state.dictSelected = {};
+            if (checked) {
+                for (var vi = 0; vi < visible.length; vi += 1) {
+                    state.dictSelected[dictEntryKey(visible[vi])] = true;
+                }
+            }
+            renderDictionaries();
+        });
+        on("btnDictAddToggle", "click", function () { openDictEditor(null); });
+        on("btnDictSaveEntry", "click", saveDictEntry);
+        on("btnDictCancelEdit", "click", closeDictEditor);
+        on("btnDictBatchDelete", "click", function () {
+            var visible = getVisibleDictEntries();
+            var toDelete = [];
+            for (var vi = 0; vi < visible.length; vi += 1) {
+                if (state.dictSelected[dictEntryKey(visible[vi])]) {
+                    toDelete.push({
+                        text: visible[vi].text,
+                        type: visible[vi].kind || visible[vi].type || state.dictKind,
+                        match: visible[vi].match || "substring"
+                    });
+                }
+            }
+            deleteDictEntries(toDelete);
+        });
+        on("btnDictImportFile", "click", importDictFile);
+        on("btnDictPasteToggle", "click", function () {
+            var box = $("dictPasteBox");
+            if (!box) {
+                return;
+            }
+            closeDictEditor();
+            box.classList.toggle("hidden");
+            if (!box.classList.contains("hidden") && $("dictPasteInput")) {
+                $("dictPasteInput").focus();
+            }
+        });
+        on("btnDictPasteConfirm", "click", importDictPaste);
+        on("btnDictPasteCancel", "click", function () {
+            if ($("dictPasteBox")) {
+                $("dictPasteBox").classList.add("hidden");
+            }
+        });
+        on("btnDictExport", "click", exportDictFile);
+        ["dictInputText", "dictInputReplacement", "dictInputTitle", "dictInputNote"].forEach(function (id) {
+            on(id, "keydown", function (event) {
+                if (event.key === "Enter") {
+                    event.preventDefault();
+                    saveDictEntry();
+                }
+            });
+        });
 
         // 配置中心左侧导航 & 侧边栏快捷入口
         var studioNavItems = document.querySelectorAll("#studioNav .studio-nav-item");

@@ -4,8 +4,8 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>zhproof 配置中心</title>
-    <link rel="stylesheet" href="taskpane.css?v=0.5.4-beta2">
-    <link rel="stylesheet" href="studio.css?v=0.5.4-beta2">
+    <link rel="stylesheet" href="taskpane.css?v=0.5.4-beta3">
+    <link rel="stylesheet" href="studio.css?v=0.5.4-beta3">
 </head>
 <body data-page="studio" class="studio-page">
     <div class="studio-shell">
@@ -14,11 +14,15 @@
                 <span class="brand-mark" data-icon="brand-logo" data-icon-size="md"></span>
                 <div class="studio-brand-text">
                     <span class="studio-brand-title">zhproof 配置中心</span>
-                    <span class="version-pill">v0.5.4-beta2</span>
+                    <span class="version-pill">v0.5.4-beta3</span>
                 </div>
             </div>
             <nav class="studio-nav" id="studioNav" aria-label="配置中心导航">
                 <div class="studio-nav-group">内容与知识</div>
+                <button type="button" class="studio-nav-item" data-studio-section="dictionaries">
+                    <span data-icon="bookmark" data-icon-size="sm"></span>
+                    <span>词库管理</span>
+                </button>
                 <button type="button" class="studio-nav-item" data-studio-section="prompts">
                     <span data-icon="sparkles" data-icon-size="sm"></span>
                     <span>提示词预设</span>
@@ -51,6 +55,91 @@
         </aside>
 
         <main class="studio-main">
+            <section id="studio-dictionaries" class="studio-section">
+                <div class="studio-section-head">
+                    <h1 class="studio-section-title">词库管理</h1>
+                    <p class="studio-section-desc">维护正词、错词、敏感词、术语和姓名职务，保存后规则引擎与 AI 校对自动生效。</p>
+                </div>
+                <div class="dict-tabs" id="dictCategoryTabs" role="tablist" aria-label="词库分类">
+                    <button type="button" class="dict-tab active" data-dict-kind="whitelist" role="tab" aria-selected="true">
+                        <span>正词</span><span class="dict-tab-count" id="dictCount-whitelist">0</span>
+                    </button>
+                    <button type="button" class="dict-tab" data-dict-kind="wrong" role="tab" aria-selected="false">
+                        <span>错词</span><span class="dict-tab-count" id="dictCount-wrong">0</span>
+                    </button>
+                    <button type="button" class="dict-tab" data-dict-kind="sensitive" role="tab" aria-selected="false">
+                        <span>敏感词</span><span class="dict-tab-count" id="dictCount-sensitive">0</span>
+                    </button>
+                    <button type="button" class="dict-tab" data-dict-kind="term" role="tab" aria-selected="false">
+                        <span>术语</span><span class="dict-tab-count" id="dictCount-term">0</span>
+                    </button>
+                    <button type="button" class="dict-tab" data-dict-kind="person_title" role="tab" aria-selected="false">
+                        <span>姓名职务</span><span class="dict-tab-count" id="dictCount-person_title">0</span>
+                    </button>
+                </div>
+                <div class="card">
+                    <div class="dict-head-row">
+                        <span id="dictCategoryDesc" class="dict-desc">保护正确写法，避免规则引擎和 AI 误改（白名单）。</span>
+                        <div class="dict-head-actions">
+                            <button type="button" id="btnDictImportFile" class="mini ghost"><span data-icon="upload" data-icon-size="xs"></span><span class="btn-label">导入文件</span></button>
+                            <button type="button" id="btnDictPasteToggle" class="mini ghost"><span data-icon="file-plus" data-icon-size="xs"></span><span class="btn-label">批量粘贴</span></button>
+                            <button type="button" id="btnDictExport" class="mini ghost"><span data-icon="download" data-icon-size="xs"></span><span class="btn-label">导出</span></button>
+                        </div>
+                    </div>
+                    <div class="dict-toolbar">
+                        <label class="dict-select-all"><input type="checkbox" id="dictSelectAll"><span id="dictSelectLabel">全部 (0/0)</span></label>
+                        <div class="dict-search-wrap">
+                            <span class="search-icon" data-icon="search" data-icon-size="xs"></span>
+                            <input id="dictSearchInput" type="text" placeholder="搜索词条或备注…" spellcheck="false">
+                        </div>
+                        <button type="button" id="btnDictAddToggle" class="mini primary"><span data-icon="plus" data-icon-size="xs"></span><span class="btn-label">添加</span></button>
+                        <button type="button" id="btnDictBatchDelete" class="mini ghost danger-text" disabled><span data-icon="trash-2" data-icon-size="xs"></span><span class="btn-label">删除</span></button>
+                    </div>
+                    <div id="dictEditorForm" class="dict-editor-box hidden">
+                        <div class="field-row">
+                            <label id="dictInputTextLabel" for="dictInputText">正词</label>
+                            <input id="dictInputText" type="text" placeholder="输入词条内容" spellcheck="false">
+                        </div>
+                        <div id="dictReplacementWrap" class="field-row hidden">
+                            <label id="dictInputReplacementLabel" for="dictInputReplacement">改为正词</label>
+                            <input id="dictInputReplacement" type="text" placeholder="输入正确的替换词" spellcheck="false">
+                        </div>
+                        <div id="dictTitleWrap" class="field-row hidden">
+                            <label for="dictInputTitle">规范职务</label>
+                            <input id="dictInputTitle" type="text" placeholder="例如：主任、教授、研究员" spellcheck="false">
+                        </div>
+                        <div class="field-row">
+                            <label for="dictInputMatch">匹配方式</label>
+                            <select id="dictInputMatch">
+                                <option value="substring">包含匹配（推荐）</option>
+                                <option value="word">英文词边界</option>
+                                <option value="regex">正则表达式</option>
+                            </select>
+                        </div>
+                        <div class="field-row">
+                            <label for="dictInputNote">备注</label>
+                            <input id="dictInputNote" type="text" placeholder="可选说明" spellcheck="false">
+                        </div>
+                        <div class="toolbar">
+                            <button type="button" id="btnDictSaveEntry" class="mini primary"><span data-icon="save" data-icon-size="xs"></span><span class="btn-label">保存词条</span></button>
+                            <button type="button" id="btnDictCancelEdit" class="mini ghost">取消</button>
+                        </div>
+                    </div>
+                    <div id="dictPasteBox" class="dict-paste-box hidden">
+                        <div id="dictPasteHint" class="hint">每行一条，支持直接粘贴或 # 注释行。</div>
+                        <textarea id="dictPasteInput" rows="5" placeholder="每行一条词条" spellcheck="false"></textarea>
+                        <div class="toolbar">
+                            <button type="button" id="btnDictPasteConfirm" class="mini primary"><span data-icon="upload" data-icon-size="xs"></span><span class="btn-label">导入文本</span></button>
+                            <button type="button" id="btnDictPasteCancel" class="mini ghost">取消</button>
+                        </div>
+                    </div>
+                    <div id="dictList" class="dict-list">
+                        <div class="dict-empty">正在加载词库…</div>
+                    </div>
+                    <div id="dictMetaHint" class="hint"></div>
+                </div>
+            </section>
+
             <section id="studio-prompts" class="studio-section">
                 <div class="studio-section-head">
                     <h1 class="studio-section-title">提示词预设</h1>
@@ -508,11 +597,11 @@
     <div id="toast" class="toast hidden"></div>
     <footer class="status-bar"><span id="statusBar"><span data-icon="info" data-icon-size="xs"></span><span>就绪</span></span></footer>
 
-    <script src="../js/util.js?v=0.5.4-beta2"></script>
-    <script src="../js/core.js?v=0.5.4-beta2"></script>
-    <script src="../js/wps-api.js?v=0.5.4-beta2"></script>
-    <script src="../js/icons.js?v=0.5.4-beta2"></script>
+    <script src="../js/util.js?v=0.5.4-beta3"></script>
+    <script src="../js/core.js?v=0.5.4-beta3"></script>
+    <script src="../js/wps-api.js?v=0.5.4-beta3"></script>
+    <script src="../js/icons.js?v=0.5.4-beta3"></script>
     <script src="../.debugTemp/wpsjsrpcsdk.js"></script>
-    <script src="../js/taskpane.js?v=0.5.4-beta2"></script>
+    <script src="../js/taskpane.js?v=0.5.4-beta3"></script>
 </body>
 </html>

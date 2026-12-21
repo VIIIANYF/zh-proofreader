@@ -6,7 +6,7 @@ import re
 from dataclasses import dataclass
 from typing import Iterable, Sequence
 
-from .dictionaries import Entry
+from .dictionaries import PROTECTION_KINDS, Entry
 from .model import Issue
 
 
@@ -22,7 +22,7 @@ class ProtectionIndex:
         self.warnings: list[str] = []
         self._compiled: list[tuple[Entry, re.Pattern[str]]] = []
         for entry in entries:
-            if not entry.enabled:
+            if not entry.enabled or entry.kind not in PROTECTION_KINDS:
                 continue
             try:
                 if entry.match == "regex":

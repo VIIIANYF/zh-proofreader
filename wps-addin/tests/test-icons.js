@@ -100,7 +100,10 @@ assert.strictEqual(icons.inferVendorKey({ base_url: "http://127.0.0.1:9999/v1" }
 
 // 7) WPS Ribbon XML + JS + standalone SVG assets + ShowDialog behavior.
 const buttonIds = [...ribbonXml.matchAll(/<button[^>]*\bid="([^"]+)"/g)].map((m) => m[1]);
-assert.strictEqual(buttonIds.length, 5, "expected 5 Ribbon buttons");
+assert.strictEqual(buttonIds.length, 6, "expected 6 Ribbon buttons");
+const sciIdx = buttonIds.indexOf("btnScienceReview");
+const dictIdx = buttonIds.indexOf("btnOpenDictionaries");
+assert.ok(sciIdx !== -1 && dictIdx === sciIdx + 1, "btnOpenDictionaries must sit right after btnScienceReview");
 const ribbonButtons = [...ribbonXml.matchAll(/<button[^>]*>/g)].map((m) => m[0]);
 ribbonButtons.forEach((tag) => {
     assert.match(tag, /getImage="GetImage"/, "Ribbon button missing getImage: " + tag);
@@ -140,13 +143,16 @@ buttonIds.forEach((id) => {
     checkSvgString(relPath, svgContent, true);
 });
 
+sandbox.OnAction({ Id: "btnOpenDictionaries" });
 sandbox.OnAction({ Id: "btnOpenPromptsKb" });
 sandbox.OnAction({ Id: "btnOpenSettings" });
-assert.strictEqual(dialogCalls.length, 2, "expected 2 ShowDialog calls from Ribbon config buttons");
+assert.strictEqual(dialogCalls.length, 3, "expected 3 ShowDialog calls from Ribbon studio buttons");
 assert.strictEqual(dialogCalls[0].isModal, false, "studio dialog must be non-modal");
-assert.match(dialogCalls[0].url, /\/ui\/studio\.html\?v=0\.5\.4-beta2&section=prompts#prompts/);
+assert.match(dialogCalls[0].url, /\/ui\/studio\.html\?v=0\.5\.4-beta3&section=dictionaries#dictionaries/);
 assert.strictEqual(dialogCalls[1].isModal, false, "studio dialog must be non-modal");
-assert.match(dialogCalls[1].url, /\/ui\/studio\.html\?v=0\.5\.4-beta2&section=providers#providers/);
+assert.match(dialogCalls[1].url, /\/ui\/studio\.html\?v=0\.5\.4-beta3&section=prompts#prompts/);
+assert.strictEqual(dialogCalls[2].isModal, false, "studio dialog must be non-modal");
+assert.match(dialogCalls[2].url, /\/ui\/studio\.html\?v=0\.5\.4-beta3&section=providers#providers/);
 assert.ok(dialogCalls[0].w > 900 && dialogCalls[0].h > 700, "dialog size should scale with DPR");
 
 sandbox.OnAction({ Id: "btnProofread" });
@@ -165,16 +171,16 @@ assert.strictEqual(fakePane.Visible, true);
 
 // 8) Version sync & forbidden calls audit.
 assert.strictEqual((html.match(/\?v=0\.5\.3/g) || []).length, 0, "stale ?v=0.5.3 link found in taskpane.html");
-assert.strictEqual((html.match(/\?v=0\.5\.4-beta2/g) || []).length, 6, "expected 6 ?v=0.5.4-beta2 links in taskpane.html");
-assert.strictEqual((studioHtml.match(/\?v=0\.5\.4-beta2/g) || []).length, 7, "expected 7 ?v=0.5.4-beta2 links in studio.html");
+assert.strictEqual((html.match(/\?v=0\.5\.4-beta3/g) || []).length, 6, "expected 6 ?v=0.5.4-beta3 links in taskpane.html");
+assert.strictEqual((studioHtml.match(/\?v=0\.5\.4-beta3/g) || []).length, 7, "expected 7 ?v=0.5.4-beta3 links in studio.html");
 assert.ok(!html.includes("thinkingMeta"), "thinkingMeta word count pill must be removed");
 assert.ok(!html.includes("scienceThinkingMeta"), "scienceThinkingMeta word count pill must be removed");
 assert.ok(!taskpaneJs.includes("thinkingMeta"), "taskpane.js must not reference thinkingMeta");
 assert.ok(!taskpaneJs.includes("scienceThinkingMeta"), "taskpane.js must not reference scienceThinkingMeta");
 assert.strictEqual((taskpaneJs.match(/\balert\s*\(/g) || []).length, 0, "alert() forbidden in taskpane.js");
 assert.strictEqual((taskpaneJs.match(/\bconfirm\s*\(/g) || []).length, 0, "confirm() forbidden in taskpane.js");
-assert.ok(html.includes("v0.5.4-beta2"), "taskpane header version pill must show v0.5.4-beta2");
-assert.ok(studioHtml.includes("v0.5.4-beta2"), "studio header version pill must show v0.5.4-beta2");
+assert.ok(html.includes("v0.5.4-beta3"), "taskpane header version pill must show v0.5.4-beta3");
+assert.ok(studioHtml.includes("v0.5.4-beta3"), "studio header version pill must show v0.5.4-beta3");
 
 // 9) Decoupled UI anchors: slim 2-tab taskpane + unified studio dialog.
 ["tab-proof", "tab-science", "btnQuickSettings", "btnManagePrompts", "btnManageKb",
@@ -184,10 +190,12 @@ assert.ok(studioHtml.includes("v0.5.4-beta2"), "studio header version pill must 
 ["tab-prompts", "tab-settings"].forEach((id) => {
     assert.ok(!html.includes('id="' + id + '"'), "taskpane.html must not contain moved #" + id);
 });
-["studioNav", "studio-prompts", "studio-kb", "studio-providers", "studio-embedding", "studio-service",
- "studio-review", "presetEditorSelect", "kbManagerList", "btnKbBrowseFile", "providerSelect",
- "embBaseUrl", "serviceUrl", "customReviewRulesPath", "btnBrowseReviewRuleFile",
- "btnBrowseReviewRuleDir", "btnSaveReviewConfig", "btnResetReviewRules", "btnExportReviewTemplate"].forEach((id) => {
+["studioNav", "studio-dictionaries", "dictCategoryTabs", "dictList", "btnDictImportFile",
+ "btnDictExport", "btnDictAddToggle", "studio-prompts", "studio-kb", "studio-providers",
+ "studio-embedding", "studio-service", "studio-review", "presetEditorSelect", "kbManagerList",
+ "btnKbBrowseFile", "providerSelect", "embBaseUrl", "serviceUrl", "customReviewRulesPath",
+ "btnBrowseReviewRuleFile", "btnBrowseReviewRuleDir", "btnSaveReviewConfig",
+ "btnResetReviewRules", "btnExportReviewTemplate"].forEach((id) => {
     assert.ok(studioHtml.includes('id="' + id + '"'), "studio.html missing #" + id);
 });
 assert.match(studioCss, /\.studio-nav-item\s*\{[^}]*justify-content:\s*flex-start/s, "studio nav items must left-align icons");

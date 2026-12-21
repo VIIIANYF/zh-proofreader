@@ -50,8 +50,26 @@ def _entry_lines(entries: Iterable[Entry], limit: int = 4000) -> str:
     for entry in entries:
         if not entry.enabled or not entry.text:
             continue
-        kind = "白名单" if entry.kind == "whitelist" else "术语"
-        line = f"- {kind}：{entry.text}"
+        if entry.kind == "whitelist":
+            line = f"- 正词（保持原样）：{entry.text}"
+        elif entry.kind == "term":
+            line = f"- 术语（保持统一）：{entry.text}"
+        elif entry.kind == "wrong":
+            if entry.replacement:
+                line = f"- 错词（必须修正）：「{entry.text}」→「{entry.replacement}」"
+            else:
+                line = f"- 错词（请核对修正）：「{entry.text}」"
+        elif entry.kind == "sensitive":
+            line = f"- 敏感词（须提示或替换）：「{entry.text}」"
+            if entry.replacement:
+                line += f"→ 建议替换为「{entry.replacement}」"
+        elif entry.kind == "person_title":
+            if entry.title:
+                line = f"- 姓名职务（姓名勿误改，核对职务一致）：{entry.text} — {entry.title}"
+            else:
+                line = f"- 姓名职务（姓名勿误改）：{entry.text}"
+        else:
+            line = f"- 词条：{entry.text}"
         if entry.note:
             line += f"（{entry.note}）"
         lines.append(line)

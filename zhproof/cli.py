@@ -128,17 +128,27 @@ def _build_parser() -> argparse.ArgumentParser:
     list_parser.add_argument("--data-dir", help="内置词表目录")
     list_parser.add_argument("--format", choices=["table", "json"], default="table")
 
-    add_parser = dict_sub.add_parser("add", help="新增一条白名单/术语")
+    add_parser = dict_sub.add_parser("add", help="新增一条词库条目")
     add_parser.add_argument("--word", required=True, help="词条文本")
-    add_parser.add_argument("--kind", choices=["whitelist", "term"], default="whitelist")
+    add_parser.add_argument(
+        "--kind",
+        choices=["whitelist", "wrong", "sensitive", "term", "person_title"],
+        default="whitelist",
+    )
+    add_parser.add_argument("--replacement", default="", help="正词或建议替换词（错词/敏感词可选）")
+    add_parser.add_argument("--title", default="", help="规范职务（姓名职务类使用）")
     add_parser.add_argument("--match", choices=["substring", "word", "regex"], default="substring")
     add_parser.add_argument("--rules", default="", help="只豁免指定规则 ID/类别（逗号分隔）；留空表示全部")
     add_parser.add_argument("--note", default="", help="备注")
     add_parser.add_argument("--user-dict", help=f"用户词库路径（默认 {DEFAULT_USER_DICT}）")
 
-    remove_parser = dict_sub.add_parser("remove", help="删除白名单/术语")
+    remove_parser = dict_sub.add_parser("remove", help="删除词库条目")
     remove_parser.add_argument("--word", required=True, help="词条文本")
-    remove_parser.add_argument("--kind", choices=["whitelist", "term"], help="仅删除指定类型")
+    remove_parser.add_argument(
+        "--kind",
+        choices=["whitelist", "wrong", "sensitive", "term", "person_title"],
+        help="仅删除指定类型",
+    )
     remove_parser.add_argument("--user-dict", help=f"用户词库路径（默认 {DEFAULT_USER_DICT}）")
 
     import_parser = dict_sub.add_parser("import", help="从 JSON/CSV 导入并合并到用户词库")
@@ -291,6 +301,8 @@ def _cmd_dict_add(args: argparse.Namespace) -> int:
         rules=normalize_rules(args.rules),
         note=args.note.strip(),
         enabled=True,
+        replacement=str(getattr(args, "replacement", "") or "").strip(),
+        title=str(getattr(args, "title", "") or "").strip(),
     )
     merged, added, updated = merge_entries(existing, [entry])
     write_entries_file(target, merged)

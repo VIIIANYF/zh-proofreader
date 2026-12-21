@@ -6,6 +6,7 @@
                     <button id="btnOpenPane" label="校对面板" onAction="OnAction" getEnabled="OnGetEnabled" getImage="GetImage" visible="true" size="large"/>
                     <button id="btnProofread" label="文字校对" onAction="OnAction" getEnabled="OnGetEnabled" getImage="GetImage" visible="true" size="large"/>
                     <button id="btnScienceReview" label="科学性审校" onAction="OnAction" getEnabled="OnGetEnabled" getImage="GetImage" visible="true" size="large"/>
+                    <button id="btnOpenDictionaries" label="词库管理" onAction="OnAction" getEnabled="OnGetEnabled" getImage="GetImage" visible="true" size="large"/>
                 </group>
                 <group id="zhproofConfigGroup" label="配置与资源">
                     <button id="btnOpenPromptsKb" label="提示词与知识库" onAction="OnAction" getEnabled="OnGetEnabled" getImage="GetImage" visible="true" size="large"/>

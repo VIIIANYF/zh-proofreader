@@ -7,11 +7,14 @@ from .base import Rule
 from .patterns import RegexPatternRules
 from .punctuation import PunctuationRules
 from .typos import DeComplementRule, DuplicateCharRule, TypoRules
+from .user_dict import SensitiveWordRule, UserWrongWordRule
 
 
 def build_rules(store: DictionaryStore) -> list[Rule]:
     return [
         TypoRules(store.confusion_pairs),
+        UserWrongWordRule(store.wrong_entries),
+        SensitiveWordRule(store.sensitive_entries),
         DuplicateCharRule(),
         DeComplementRule(),
         RegexPatternRules(store.pattern_specs),

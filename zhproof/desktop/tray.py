@@ -275,7 +275,14 @@ def _run_tray(controller: ManagedServerController, stop_event: win_utils.StopEve
                 win_utils.show_info_message("zhproof", str(result.get("error") or "安装 WPS 加载项失败。"))
         except Exception as exc:  # pragma: no cover
             LOGGER.exception("修复 WPS 加载项失败")
-            win_utils.show_info_message("zhproof", f"修复 WPS 加载项失败：{exc}")
+            hint = ""
+            err_text = str(exc)
+            if isinstance(exc, PermissionError) or "WinError 5" in err_text or "拒绝访问" in err_text:
+                hint = (
+                    "\n\n请先完全退出 WPS（含任务栏托盘后台），"
+                    "并确认杀毒/安全软件未拦截 %APPDATA%\\kingsoft\\wps\\jsaddons 目录写入后重试。"
+                )
+            win_utils.show_info_message("zhproof", f"修复 WPS 加载项失败：{exc}{hint}")
 
     def safe_autostart_enabled() -> bool:
         try:

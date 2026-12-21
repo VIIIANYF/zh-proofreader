@@ -10,11 +10,15 @@
 
 from __future__ import annotations
 
+import errno
+import fnmatch
 import logging
 import os
 import re
 import shutil
+import stat
 import tempfile
+import time
 import uuid
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -32,6 +36,11 @@ REQUIRED_INSTALL_FILES = ("manifest.xml", "ribbon.xml", "ui/taskpane.html")
 
 # 只匹配本工具的版本目录：zhproof_<数字...> 或字面量 zhproof_；不碰第三方目录。
 _OLD_VERSION_DIR_RE = re.compile(r"^zhproof_(?:\d|$)")
+# 只匹配本工具安装/替换失败遗留的临时目录，不碰第三方。
+_LEFTOVER_TEMP_DIR_RE = re.compile(r"^\.zhproof_.*\.(?:install|old)-")
+
+_RETRY_ATTEMPTS = 8
+_RETRY_BASE_DELAY = 0.08
 
 _IGNORED_COPY_NAMES = (
     "node_modules",
@@ -83,19 +92,185 @@ def _serialize_publish(root: ET.Element) -> bytes:
     return ET.tostring(root, encoding="utf-8", xml_declaration=True)
 
 
+def _is_transient_fs_lock(exc: BaseException) -> bool:
+    """判断是否为 Windows 杀软扫描/进程占用导致的临时文件锁或拒绝访问。"""
+    if isinstance(exc, PermissionError):
+        return True
+    if isinstance(exc, OSError):
+        if getattr(exc, "winerror", None) in {5, 32, 33}:
+            return True
+        if exc.errno in {errno.EACCES, errno.EPERM, errno.EBUSY}:
+            return True
+    return False
+
+
+def _clear_readonly(path: Path) -> None:
+    try:
+        os.chmod(path, stat.S_IWRITE | stat.S_IREAD)
+    except OSError:
+        pass
+
+
+def _rmtree_best_effort(path: Path) -> None:
+    """尽力删除目录（先清除只读位），失败只记日志不抛异常。"""
+    if not path.exists() and not path.is_symlink():
+        return
+    if path.is_symlink() or path.is_file():
+        _clear_readonly(path)
+        try:
+            path.unlink()
+        except OSError:
+            LOGGER.warning("清理临时文件失败：%s", path, exc_info=True)
+        return
+
+    def _onexc(_func: Any, target: str, exc: BaseException) -> None:
+        if _is_transient_fs_lock(exc):
+            _clear_readonly(Path(target))
+            try:
+                if os.path.isdir(target) and not os.path.islink(target):
+                    os.rmdir(target)
+                else:
+                    os.unlink(target)
+            except OSError:
+                pass
+
+    try:
+        shutil.rmtree(path, onexc=_onexc)
+    except TypeError:  # pragma: no cover - 兼容 Python < 3.12
+        shutil.rmtree(path, ignore_errors=True)
+    except OSError:
+        LOGGER.warning("清理临时目录失败：%s", path, exc_info=True)
+
+
+def _replace_with_retry(
+    src: Path,
+    dst: Path,
+    *,
+    attempts: int | None = None,
+    base_delay: float | None = None,
+) -> None:
+    """带退避重试的 os.replace，应对 Windows 杀软瞬间占用句柄。"""
+    max_attempts = _RETRY_ATTEMPTS if attempts is None else max(1, attempts)
+    delay = _RETRY_BASE_DELAY if base_delay is None else max(0.0, base_delay)
+    for attempt in range(max_attempts):
+        try:
+            os.replace(src, dst)
+            return
+        except OSError as exc:
+            if not _is_transient_fs_lock(exc) or attempt + 1 >= max_attempts:
+                raise
+            if delay > 0:
+                time.sleep(delay * (attempt + 1))
+
+
+def _should_ignore_name(name: str) -> bool:
+    return any(fnmatch.fnmatch(name, pattern) for pattern in _IGNORED_COPY_NAMES)
+
+
+def _copy_file_with_retry(src: Path, dst: Path, *, attempts: int = 4) -> None:
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    last_exc: OSError | None = None
+    for attempt in range(max(1, attempts)):
+        if dst.exists():
+            _clear_readonly(dst)
+        try:
+            shutil.copy2(src, dst)
+            return
+        except OSError as exc:
+            last_exc = exc
+            if not _is_transient_fs_lock(exc):
+                raise
+            if _RETRY_BASE_DELAY > 0:
+                time.sleep(_RETRY_BASE_DELAY * (attempt + 1))
+    # 某些企业安全策略允许写内容但拦截 metadata 复制（utime/copystat）。
+    if last_exc is not None and _is_transient_fs_lock(last_exc):
+        _clear_readonly(dst)
+        dst.write_bytes(src.read_bytes())
+        return
+    if last_exc is not None:  # pragma: no cover
+        raise last_exc
+
+
+def _copy_tree_in_place(source: Path, target: Path) -> None:
+    """原地同步目录内容（避免目录级 os.replace 被 WinError 5 拦截）。"""
+    target.mkdir(parents=True, exist_ok=True)
+    expected_rel_files: set[Path] = set()
+    expected_rel_dirs: set[Path] = set()
+
+    for root_str, dirnames, filenames in os.walk(source):
+        dirnames[:] = [d for d in dirnames if not _should_ignore_name(d)]
+        root_path = Path(root_str)
+        rel_root = root_path.relative_to(source)
+        if rel_root != Path("."):
+            expected_rel_dirs.add(rel_root)
+            (target / rel_root).mkdir(parents=True, exist_ok=True)
+        for filename in filenames:
+            if _should_ignore_name(filename):
+                continue
+            rel_file = rel_root / filename if rel_root != Path(".") else Path(filename)
+            expected_rel_files.add(rel_file)
+            _copy_file_with_retry(root_path / filename, target / rel_file)
+
+    # 尽力清理不再需要的旧文件与空目录；个别陈旧文件被锁不中断安装。
+    for root_str, dirnames, filenames in os.walk(target, topdown=False):
+        root_path = Path(root_str)
+        rel_root = root_path.relative_to(target)
+        for filename in filenames:
+            rel_file = rel_root / filename if rel_root != Path(".") else Path(filename)
+            if rel_file not in expected_rel_files:
+                stale = target / rel_file
+                _clear_readonly(stale)
+                try:
+                    stale.unlink()
+                except OSError:
+                    LOGGER.warning("清理旧加载项文件失败（已忽略）：%s", stale, exc_info=True)
+        if rel_root != Path(".") and rel_root not in expected_rel_dirs:
+            try:
+                root_path.rmdir()
+            except OSError:
+                pass
+
+    for relative in REQUIRED_SOURCE_FILES:
+        if not (target / relative).is_file():
+            raise ValueError(f"复制 WPS 加载项失败，缺少 {relative}：{source}")
+
+
 def _atomic_write_bytes(path: Path, data: bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, temp_name = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=str(path.parent))
+    temp_path = Path(temp_name)
     try:
         with os.fdopen(fd, "wb") as handle:
             handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(temp_name, path)
+        try:
+            _replace_with_retry(temp_path, path)
+            return
+        except OSError as exc:
+            if not _is_transient_fs_lock(exc):
+                raise
+            LOGGER.warning("原子替换 %s 被拦截（%s），回退为直接写入", path, exc)
+            last_exc: OSError = exc
+            for attempt in range(4):
+                _clear_readonly(path)
+                try:
+                    with open(path, "wb") as handle:
+                        handle.write(data)
+                        handle.flush()
+                        os.fsync(handle.fileno())
+                    return
+                except OSError as write_exc:
+                    last_exc = write_exc
+                    if not _is_transient_fs_lock(write_exc):
+                        raise
+                    if _RETRY_BASE_DELAY > 0:
+                        time.sleep(_RETRY_BASE_DELAY * (attempt + 1))
+            raise last_exc
     finally:
-        if os.path.exists(temp_name):
+        if temp_path.exists():
             try:
-                os.unlink(temp_name)
+                temp_path.unlink()
             except OSError:  # pragma: no cover
                 pass
 
@@ -273,6 +448,7 @@ def install_addin(
     staging = Path(tempfile.mkdtemp(prefix=f".{target_name}.install-", dir=str(base)))
     moved = False
     backup: Path | None = None
+    install_method = "atomic_replace"
     try:
         shutil.copytree(
             source,
@@ -284,33 +460,50 @@ def install_addin(
             if not (staging / relative).is_file():
                 raise ValueError(f"复制 WPS 加载项失败，缺少 {relative}：{source}")
 
-        # 先把旧目标挪走（原子重命名），再把新目录换入；失败时回滚。
-        if target.exists() or target.is_symlink():
-            backup = base / f".{target_name}.old-{uuid.uuid4().hex}"
-            os.replace(target, backup)
         try:
-            os.replace(staging, target)
+            # 首选原子替换：先把旧目标挪走，再把新目录换入。
+            if target.exists() or target.is_symlink():
+                backup = base / f".{target_name}.old-{uuid.uuid4().hex}"
+                _replace_with_retry(target, backup)
+            _replace_with_retry(staging, target)
             moved = True
-        except Exception:
+        except OSError as exc:
+            if not _is_transient_fs_lock(exc):
+                if backup is not None and backup.exists() and not target.exists():
+                    try:
+                        _replace_with_retry(backup, target, attempts=2)
+                        backup = None
+                    except OSError:
+                        pass
+                raise
+            # Windows 安全软件/杀软实时扫描常对新写入的 JS 目录抛出 WinError 5；
+            # 先尽力还原旧目标（若已移走），再回退为原地逐文件同步。
+            LOGGER.warning("目录原子替换 %s -> %s 失败（%s），回退为原地同步复制", staging, target, exc)
             if backup is not None and backup.exists() and not target.exists():
-                os.replace(backup, target)
-                backup = None
-            raise
+                try:
+                    _replace_with_retry(backup, target, attempts=2)
+                    backup = None
+                except OSError:
+                    LOGGER.warning("恢复旧目录 %s 失败，将直接原地写入目标目录", backup, exc_info=True)
+            _copy_tree_in_place(source, target)
+            install_method = "in_place_fallback"
     finally:
         if not moved and staging.exists():
-            shutil.rmtree(staging, ignore_errors=True)
+            _rmtree_best_effort(staging)
         if backup is not None and backup.exists():
-            try:
-                _remove_managed_path(backup)
-            except OSError:  # pragma: no cover - 旧版本目录清理失败不影响新安装
-                LOGGER.warning("清理旧安装备份失败：%s", backup, exc_info=True)
+            _rmtree_best_effort(backup)
 
     removed_old_dirs: list[str] = []
     if clean_old_versions:
         for child in sorted(base.iterdir(), key=lambda item: item.name.lower()):
-            if child.name == target_name or not _is_managed_old_dir(child.name):
+            if child.name == target_name:
                 continue
             if not (child.is_dir() or child.is_symlink()):
+                continue
+            if _LEFTOVER_TEMP_DIR_RE.match(child.name):
+                _rmtree_best_effort(child)
+                continue
+            if not _is_managed_old_dir(child.name):
                 continue
             try:
                 _remove_managed_path(child)
@@ -362,6 +555,7 @@ def install_addin(
         "publish_status": publish_status,
         "publish_message": publish_message,
         "backup": str(backup_path) if backup_path else None,
+        "install_method": install_method,
     }
 
 

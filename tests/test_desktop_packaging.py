@@ -1282,3 +1282,96 @@ def test_install_and_uninstall_addin_cli_routes(tmp_path, capsys):
     assert rc == 1
     assert payload["ok"] is False
     assert payload["error"]
+
+
+def _make_winerror5(msg: str = "拒绝访问。") -> PermissionError:
+    exc = PermissionError(13, msg)
+    exc.winerror = 5  # type: ignore[attr-defined]
+    return exc
+
+
+def test_install_addin_retries_transient_winerror5_on_replace(tmp_path, monkeypatch):
+    source = _make_addin_source(tmp_path, version="0.5.3")
+    jsaddons = tmp_path / "jsaddons"
+    jsaddons.mkdir()
+    monkeypatch.setattr(wps_addin, "_RETRY_BASE_DELAY", 0.0)
+
+    real_replace = wps_addin.os.replace
+    attempts = {"dir": 0}
+
+    def flaky_replace(src, dst):
+        if Path(src).name.startswith(".zhproof_0.5.3.install-"):
+            attempts["dir"] += 1
+            if attempts["dir"] <= 2:
+                raise _make_winerror5()
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(wps_addin.os, "replace", flaky_replace)
+    result = wps_addin.install_addin(source_dir=source, jsaddons_dir=jsaddons, version="0.5.3")
+
+    assert result["ok"] is True
+    assert result["install_method"] == "atomic_replace"
+    assert attempts["dir"] == 3
+    assert (jsaddons / "zhproof_0.5.3" / "ui" / "taskpane.html").is_file()
+    assert wps_addin.get_addin_status(jsaddons, "0.5.3")["installed"] is True
+
+
+def test_install_addin_falls_back_to_in_place_copy_when_dir_replace_denied(tmp_path, monkeypatch):
+    source = _make_addin_source(tmp_path, version="0.5.3")
+    jsaddons = tmp_path / "jsaddons"
+    target = jsaddons / "zhproof_0.5.3"
+    target.mkdir(parents=True)
+    (target / "stale.txt").write_text("stale", encoding="utf-8")
+    leftover = jsaddons / ".zhproof_0.5.3.install-deadbeef"
+    leftover.mkdir()
+    (leftover / "partial.js").write_text("// partial", encoding="utf-8")
+    third_dir = jsaddons / "third_party_addon"
+    third_dir.mkdir()
+    (third_dir / "keep.txt").write_text("keep", encoding="utf-8")
+    publish = jsaddons / "publish.xml"
+    publish.write_text(
+        '<?xml version="1.0" encoding="utf-8"?>\n'
+        "<jsplugins>\n"
+        '  <jsplugin name="third_party" type="wps" url="third_party_addon" version="1.0.0" enable="enable_dev" />\n'
+        "</jsplugins>\n",
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(wps_addin, "_RETRY_BASE_DELAY", 0.0)
+    real_replace = wps_addin.os.replace
+
+    def deny_dir_replace(src, dst):
+        src_name = Path(src).name
+        if src_name.startswith(".zhproof_") or Path(dst).name.startswith(".zhproof_"):
+            raise _make_winerror5()
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(wps_addin.os, "replace", deny_dir_replace)
+    result = wps_addin.install_addin(source_dir=source, jsaddons_dir=jsaddons, version="0.5.3")
+
+    assert result["ok"] is True
+    assert result["install_method"] == "in_place_fallback"
+    assert result["preserved_plugins"] == ["third_party"]
+    assert (target / "manifest.xml").is_file()
+    assert (target / "ribbon.xml").is_file()
+    assert (target / "ui" / "taskpane.html").is_file()
+    assert not (target / "stale.txt").exists()
+    assert not leftover.exists()
+    assert (third_dir / "keep.txt").is_file()
+    assert wps_addin.get_addin_status(jsaddons, "0.5.3")["installed"] is True
+
+
+def test_atomic_write_bytes_falls_back_to_direct_write_when_replace_denied(tmp_path, monkeypatch):
+    publish = tmp_path / "publish.xml"
+    publish.write_bytes(b'<?xml version="1.0" encoding="utf-8"?><jsplugins />')
+    monkeypatch.setattr(wps_addin, "_RETRY_BASE_DELAY", 0.0)
+
+    def always_deny(src, dst):
+        raise _make_winerror5()
+
+    monkeypatch.setattr(wps_addin.os, "replace", always_deny)
+    payload = b'<?xml version="1.0" encoding="utf-8"?><jsplugins><jsplugin name="zhproof" /></jsplugins>'
+    wps_addin._atomic_write_bytes(publish, payload)
+
+    assert publish.read_bytes() == payload
+    assert list(tmp_path.glob("publish.xml.*.tmp")) == []

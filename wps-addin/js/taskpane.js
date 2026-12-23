@@ -5,7 +5,7 @@
     var wps = window.ZhProofWps || {};
     var icons = window.ZhProofIcons || {};
 
-    var PANEL_VERSION = "0.5.4";
+    var PANEL_VERSION = "0.5.5-beta1";
     var IS_STUDIO = Boolean(document.body && document.body.getAttribute("data-page") === "studio");
     var SYNC_REV_KEY = "zhproof.sync_rev";
     var STUDIO_SECTIONS = ["dictionaries", "prompts", "kb", "providers", "embedding", "service", "review"];
@@ -56,8 +56,10 @@
         blocks: [],
         tables: [],
         items: [],
+        ignoredItems: [],
         undoOps: [],
         undoSnapshot: null,
+        undoMode: "",
         previewRanges: [],
         filter: "all",
         scanning: false,
@@ -3282,13 +3284,13 @@
 
     function itemCategoryKey(item) {
         var c = itemCategoryName(item).toLowerCase();
-        if (/错别|别字|错字|typo/.test(c)) {
+        if (/错别|别字|错字|用字|漏字|多字|异形|typo/.test(c)) {
             return "typo";
         }
-        if (/标点|格式|空格|缩进|换行|punct|style/.test(c)) {
+        if (/标点|格式|空格|缩进|换行|符号|体例|排版|全半角|数字|单位|序号|编号|punct|format|style|space|numbering/.test(c)) {
             return "punct";
         }
-        if (/逻辑|术语|搭配|语法|冗余|重复|用词|一致|编号|序号|logic|grammar|terminology|collocation|redundancy/.test(c)) {
+        if (/逻辑|术语|搭配|语法|语病|句式|表达|冗余|重复|用词|一致|敏感|人名|职务|规范|事实|logic|grammar|terminology|collocation|redundancy|sensitive/.test(c)) {
             return "logic";
         }
         return "other";
@@ -3301,21 +3303,65 @@
         if (filter === "object") {
             return isObjectItem(item);
         }
+        if (filter === "ignored") {
+            return false;
+        }
         return itemCategoryKey(item) === filter;
     }
 
-    function isSelectableItem(item) {
-        return Boolean(item) && !isObjectItem(item) && item.fixable !== false;
+    function isAutoFixableItem(item) {
+        return Boolean(item) && !isObjectItem(item) && item.fixable !== false && typeof item.revised === "string";
+    }
+
+    function isItemChecked(item) {
+        return Boolean(item && item._selected === true);
+    }
+
+    function isIgnoredChecked(item) {
+        return Boolean(item && item._ignoredSelected === true);
+    }
+
+    function getVisibleItems() {
+        if (state.filter === "ignored") {
+            return state.ignoredItems.slice();
+        }
+        return state.items.filter(function (item) {
+            return matchFilter(item, state.filter);
+        });
+    }
+
+    function sortItemsByOrder(list) {
+        list.sort(function (a, b) {
+            var oa = a && typeof a._order === "number" ? a._order : Infinity;
+            var ob = b && typeof b._order === "number" ? b._order : Infinity;
+            if (oa !== ob) {
+                return oa - ob;
+            }
+            var pa = Number(a && a.paragraph_index) || 0;
+            var pb = Number(b && b.paragraph_index) || 0;
+            if (pa !== pb) {
+                return pa - pb;
+            }
+            return (Number(a && a.start) || 0) - (Number(b && b.start) || 0);
+        });
     }
 
     function updateFilterCounts() {
-        var counts = { all: state.items.length, typo: 0, logic: 0, punct: 0, object: 0 };
+        var counts = {
+            all: state.items.length,
+            typo: 0,
+            logic: 0,
+            punct: 0,
+            other: 0,
+            object: 0,
+            ignored: state.ignoredItems.length
+        };
         state.items.forEach(function (item) {
             if (isObjectItem(item)) {
                 counts.object += 1;
             }
             var key = itemCategoryKey(item);
-            if (key === "typo" || key === "logic" || key === "punct") {
+            if (key === "typo" || key === "logic" || key === "punct" || key === "other") {
                 counts[key] += 1;
             }
         });
@@ -3325,6 +3371,14 @@
                 el.textContent = String(counts[key]);
             }
         });
+        var otherBtn = $("filterBtn-other");
+        if (otherBtn) {
+            otherBtn.classList.toggle("hidden", counts.other === 0 && state.filter !== "other");
+        }
+        var ignoredBtn = $("filterBtn-ignored");
+        if (ignoredBtn) {
+            ignoredBtn.classList.toggle("hidden", counts.ignored === 0 && state.filter !== "ignored");
+        }
     }
 
     function renderSummary() {
@@ -3332,43 +3386,99 @@
         if (!el) {
             return;
         }
-        if (!state.items.length) {
+        if (!state.items.length && !state.ignoredItems.length) {
             el.textContent = state.scanFinished ? "当前没有待处理的校对建议。" : "";
             return;
         }
-        var summary = core.summarize ? core.summarize(state.items) : { total: state.items.length, ai: 0, rule: 0, fixable: 0, selected: 0 };
-        var text = "共 " + state.items.length + " 项（AI " + summary.ai + " / 规则 " + summary.rule +
-            "），可应用 " + summary.fixable + " 项，已勾选 " + summary.selected + " 项";
-        if (state.filter !== "all") {
-            text += " · 当前筛选 " + state.items.filter(function (item) {
-                return matchFilter(item, state.filter);
-            }).length + " 项";
+        var aiCount = 0;
+        var ruleCount = 0;
+        var fixableCount = 0;
+        var checkedCount = 0;
+        state.items.forEach(function (item) {
+            if (item.source === "ai") {
+                aiCount += 1;
+            } else if (item.source === "rule") {
+                ruleCount += 1;
+            }
+            if (isAutoFixableItem(item)) {
+                fixableCount += 1;
+            }
+            if (isItemChecked(item)) {
+                checkedCount += 1;
+            }
+        });
+        var text = "共 " + state.items.length + " 项（AI " + aiCount + " / 规则 " + ruleCount +
+            "），可应用 " + fixableCount + " 项，已勾选 " + checkedCount + " 项";
+        if (state.ignoredItems.length > 0) {
+            text += "，已忽略 " + state.ignoredItems.length + " 项";
+        }
+        if (state.filter === "ignored") {
+            var ignoredChecked = state.ignoredItems.filter(isIgnoredChecked).length;
+            text += " · 当前查看已忽略 " + state.ignoredItems.length + " 项（已勾选 " + ignoredChecked + " 项）";
+        } else if (state.filter !== "all") {
+            var visible = getVisibleItems();
+            var visibleChecked = visible.filter(isItemChecked).length;
+            text += " · 当前筛选 " + visible.length + " 项（已勾选 " + visibleChecked + " 项）";
         }
         el.textContent = text;
     }
 
     function updateBatchUI() {
-        var selectable = state.items.filter(isSelectableItem);
-        var selectedCount = selectable.filter(function (item) {
-            return item._selected !== false;
-        }).length;
+        var isIgnoredView = state.filter === "ignored";
         var selectAllBtn = $("btnSelectAll");
-        if (selectAllBtn) {
-            var allSelected = selectable.length > 0 && selectedCount === selectable.length;
-            setBtn(selectAllBtn, allSelected ? "x-circle" : "check-square", allSelected ? "取消全选" : "全选", { size: "xs" });
-            selectAllBtn.disabled = !selectable.length;
-        }
         var applyBtn = $("btnApply");
-        if (applyBtn) {
-            applyBtn.disabled = state.scanning || !selectedCount;
+        var ignoreBtn = $("btnIgnoreSelected");
+        var restoreBtn = $("btnRestoreIgnored");
+        var visible = getVisibleItems();
+
+        if (isIgnoredView) {
+            var ignoredChecked = visible.filter(isIgnoredChecked).length;
+            if (applyBtn) {
+                applyBtn.classList.add("hidden");
+            }
+            if (ignoreBtn) {
+                ignoreBtn.classList.add("hidden");
+            }
+            if (restoreBtn) {
+                restoreBtn.classList.remove("hidden");
+                restoreBtn.disabled = state.scanning || state.wpsBusy || !ignoredChecked;
+                setBtn(restoreBtn, "undo-2", ignoredChecked ? ("恢复所选项 (" + ignoredChecked + ")") : "恢复所选项", { size: "xs" });
+            }
+            if (selectAllBtn) {
+                var allIgnoredSelected = visible.length > 0 && ignoredChecked === visible.length;
+                setBtn(selectAllBtn, allIgnoredSelected ? "x-circle" : "check-square", allIgnoredSelected ? "取消全选" : "全选", { size: "xs" });
+                selectAllBtn.disabled = !visible.length;
+            }
+        } else {
+            var checkedVisible = visible.filter(isItemChecked);
+            var fixableCheckedVisible = checkedVisible.filter(isAutoFixableItem);
+            if (restoreBtn) {
+                restoreBtn.classList.add("hidden");
+            }
+            if (applyBtn) {
+                applyBtn.classList.remove("hidden");
+                applyBtn.disabled = state.scanning || state.wpsBusy || !fixableCheckedVisible.length;
+                setBtn(applyBtn, "check-check", fixableCheckedVisible.length ? ("应用勾选项 (" + fixableCheckedVisible.length + ")") : "应用勾选项", { size: "xs" });
+            }
+            if (ignoreBtn) {
+                ignoreBtn.classList.remove("hidden");
+                ignoreBtn.disabled = state.scanning || state.wpsBusy || !checkedVisible.length;
+                setBtn(ignoreBtn, "eye-off", checkedVisible.length ? ("忽略所选项 (" + checkedVisible.length + ")") : "忽略所选项", { size: "xs" });
+            }
+            if (selectAllBtn) {
+                var allSelected = visible.length > 0 && checkedVisible.length === visible.length;
+                setBtn(selectAllBtn, allSelected ? "x-circle" : "check-square", allSelected ? "取消全选" : "全选", { size: "xs" });
+                selectAllBtn.disabled = !visible.length;
+            }
         }
         var filterRow = $("filterRow");
         var batchRow = $("batchRow");
+        var showBars = Boolean(state.items.length || state.ignoredItems.length || state.scanFinished);
         if (filterRow) {
-            filterRow.classList.toggle("hidden", !state.items.length && !state.scanFinished);
+            filterRow.classList.toggle("hidden", !showBars);
         }
         if (batchRow) {
-            batchRow.classList.toggle("hidden", !state.items.length && !state.scanFinished);
+            batchRow.classList.toggle("hidden", !showBars);
         }
     }
 
@@ -3384,40 +3494,58 @@
             return;
         }
         container.innerHTML = "";
-        if (!state.items.length) {
+        if (!state.items.length && !state.ignoredItems.length) {
             if (state.scanFinished) {
                 container.appendChild(makeDiv("hint", "未发现问题，或所有建议已处理。可重新校对全文，或在 WPS 中查看修订/批注。"));
             }
             return;
         }
-        var visible = state.items.filter(function (item) {
-            return matchFilter(item, state.filter);
-        });
+        var isIgnoredView = state.filter === "ignored";
+        var visible = getVisibleItems();
         if (!visible.length) {
-            container.appendChild(makeDiv("hint", "当前筛选条件下没有建议，换个筛选试试。"));
+            container.appendChild(makeDiv(
+                "hint",
+                isIgnoredView
+                    ? "当前没有已忽略的建议。"
+                    : (!state.items.length && state.ignoredItems.length
+                        ? "当前没有待处理的建议，可在“已忽略”中查看或恢复。"
+                        : "当前筛选条件下没有建议，换个筛选试试。")
+            ));
             return;
         }
         visible.forEach(function (item) {
-            container.appendChild(renderItemCard(item));
+            container.appendChild(renderItemCard(item, isIgnoredView));
         });
     }
 
-    function renderItemCard(item) {
+    function renderItemCard(item, isIgnoredView) {
         var objectItem = isObjectItem(item);
-        var fixable = item.fixable !== false;
-        var card = makeDiv("item" + (objectItem ? " object-item" : ""), "");
+        var fixable = isAutoFixableItem(item);
+        var card = makeDiv("item" + (objectItem ? " object-item" : "") + (isIgnoredView ? " ignored" : ""), "");
         item._cardEl = card;
 
         var head = makeDiv("item-head", "");
         var checkbox = document.createElement("input");
         checkbox.type = "checkbox";
-        checkbox.checked = item._selected !== false && fixable && !objectItem;
-        checkbox.disabled = !fixable || objectItem;
-        checkbox.title = checkbox.disabled ? "该条不可自动应用" : "勾选后可批量应用";
-        checkbox.addEventListener("change", function () {
-            item._selected = checkbox.checked;
-            updateSummaryAndCounts();
-        });
+        if (isIgnoredView) {
+            checkbox.checked = isIgnoredChecked(item);
+            checkbox.disabled = false;
+            checkbox.title = "勾选后可批量恢复到待处理列表";
+            checkbox.addEventListener("change", function () {
+                item._ignoredSelected = checkbox.checked;
+                updateSummaryAndCounts();
+            });
+        } else {
+            checkbox.checked = isItemChecked(item);
+            checkbox.disabled = false;
+            checkbox.title = fixable
+                ? "勾选后可批量应用或批量忽略"
+                : "该条不可自动应用，勾选后仅可用于批量忽略";
+            checkbox.addEventListener("change", function () {
+                item._selected = checkbox.checked;
+                updateSummaryAndCounts();
+            });
+        }
         head.appendChild(checkbox);
         head.appendChild(makeSpan("loc", itemLocation(item)));
 
@@ -3431,7 +3559,7 @@
         ));
         if (objectItem) {
             head.appendChild(makeSpan("badge nonfix", "含对象·仅提示"));
-        } else if (!fixable) {
+        } else if (item.fixable === false) {
             head.appendChild(makeSpan("badge nonfix", "仅提示"));
         }
         card.appendChild(head);
@@ -3464,37 +3592,49 @@
         actions.appendChild(locateBtn);
         actions.appendChild(makeSpan("spacer", ""));
 
-        var ignoreBtn = document.createElement("button");
-        ignoreBtn.type = "button";
-        ignoreBtn.className = "mini ghost";
-        setBtn(ignoreBtn, "eye-off", "忽略", { size: "xs" });
-        ignoreBtn.addEventListener("click", function () {
-            ignoreProofItem(item);
-        });
-        actions.appendChild(ignoreBtn);
-
-        if ((item.original || "").trim()) {
-            var whiteBtn = document.createElement("button");
-            whiteBtn.type = "button";
-            whiteBtn.className = "mini ghost";
-            whiteBtn.title = "将「" + (item.original || "").trim() + "」加入正词库并忽略本次提示";
-            setBtn(whiteBtn, "bookmark", "加正词", { size: "xs" });
-            whiteBtn.addEventListener("click", function () {
-                addItemToWhitelist(item);
+        if (isIgnoredView) {
+            var restoreBtn = document.createElement("button");
+            restoreBtn.type = "button";
+            restoreBtn.className = "mini";
+            setBtn(restoreBtn, "undo-2", "恢复", { size: "xs" });
+            restoreBtn.title = "恢复到待处理列表";
+            restoreBtn.addEventListener("click", function () {
+                restoreIgnoredItems([item]);
             });
-            actions.appendChild(whiteBtn);
-        }
+            actions.appendChild(restoreBtn);
+        } else {
+            var ignoreBtn = document.createElement("button");
+            ignoreBtn.type = "button";
+            ignoreBtn.className = "mini ghost";
+            setBtn(ignoreBtn, "eye-off", "忽略", { size: "xs" });
+            ignoreBtn.addEventListener("click", function () {
+                ignoreProofItem(item);
+            });
+            actions.appendChild(ignoreBtn);
 
-        var applyBtn = document.createElement("button");
-        applyBtn.type = "button";
-        applyBtn.className = "mini";
-        setBtn(applyBtn, "check", "应用", { size: "xs" });
-        applyBtn.disabled = objectItem || !fixable;
-        applyBtn.title = applyBtn.disabled ? "含对象或仅提示的条目不可自动应用" : "以当前处理方式写入 WPS";
-        applyBtn.addEventListener("click", function () {
-            applySingleProofItem(item, applyBtn);
-        });
-        actions.appendChild(applyBtn);
+            if ((item.original || "").trim()) {
+                var whiteBtn = document.createElement("button");
+                whiteBtn.type = "button";
+                whiteBtn.className = "mini ghost";
+                whiteBtn.title = "将「" + (item.original || "").trim() + "」加入正词库并忽略本次提示";
+                setBtn(whiteBtn, "bookmark", "加正词", { size: "xs" });
+                whiteBtn.addEventListener("click", function () {
+                    addItemToWhitelist(item);
+                });
+                actions.appendChild(whiteBtn);
+            }
+
+            var applyBtn = document.createElement("button");
+            applyBtn.type = "button";
+            applyBtn.className = "mini";
+            setBtn(applyBtn, "check", "应用", { size: "xs" });
+            applyBtn.disabled = !fixable;
+            applyBtn.title = applyBtn.disabled ? "含对象或仅提示的条目不可自动应用" : "以当前处理方式写入 WPS";
+            applyBtn.addEventListener("click", function () {
+                applySingleProofItem(item, applyBtn);
+            });
+            actions.appendChild(applyBtn);
+        }
 
         card.appendChild(actions);
         return card;
@@ -3941,8 +4081,10 @@
         state.blocks = [];
         state.tables = [];
         state.items = [];
+        state.ignoredItems = [];
         state.undoOps = [];
         state.undoSnapshot = null;
+        state.undoMode = "";
         state.scanFinished = false;
         state.filter = "all";
         updateFilterPills();
@@ -4117,8 +4259,10 @@
                 result: function (data) {
                     data = data || {};
                     state.scanFinished = true;
-                    state.items = (data.items || []).map(function (item) {
-                        item._selected = !isObjectItem(item) && item.fixable !== false;
+                    state.items = (data.items || []).map(function (item, idx) {
+                        item._order = idx;
+                        item._selected = isAutoFixableItem(item);
+                        item._ignoredSelected = false;
                         return item;
                     });
                     state.lastResult = data;
@@ -4272,6 +4416,12 @@
             state.wpsBusy = true;
             try {
                 var result = wps.clearProofComments() || {};
+                state.items.concat(state.ignoredItems).forEach(function (item) {
+                    if (item) {
+                        item._commentRef = null;
+                        item._commentTag = "";
+                    }
+                });
                 setStatus("已清除校对批注 " + (Number(result.deleted) || 0) + " 条。", "success");
                 toast("已清除校对批注", "success");
                 refreshDocumentInfo();
@@ -4293,9 +4443,11 @@
             return;
         }
         clearPreviewRanges();
-        var items = core.selectedFixable ? core.selectedFixable(state.items) : state.items.filter(isSelectableItem);
+        var items = (state.filter === "ignored" ? [] : getVisibleItems()).filter(function (item) {
+            return isItemChecked(item) && isAutoFixableItem(item);
+        });
         if (!items.length) {
-            setStatus("没有可预览的修改项（请勾选可应用条目）。", "error");
+            setStatus("当前视图下没有可预览的已勾选修改项。", "error");
             return;
         }
         try {
@@ -4323,8 +4475,8 @@
             renderItems();
             return;
         }
-        if (state.filter !== "all" && state.filter !== "object") {
-            var remainingInFilter = state.items.filter(function (it) { return matchFilter(it, state.filter); });
+        if (state.filter !== "all" && state.filter !== "ignored") {
+            var remainingInFilter = getVisibleItems();
             if (!remainingInFilter.length) {
                 state.filter = "all";
                 updateFilterPills();
@@ -4344,22 +4496,26 @@
     }
 
     function captureUndoSnapshot() {
+        var allLive = state.items.concat(state.ignoredItems);
         return {
             blocks: state.blocks.map(function (block) {
                 return Object.assign({}, block);
             }),
             items: state.items.slice(),
+            ignoredItems: state.ignoredItems.slice(),
             // remapAfterApply 会就地更新仍存活 live item 的偏移，撤销时必须逐个还原。
-            itemFields: state.items.map(function (item) {
+            itemFields: allLive.map(function (item) {
                 return { item: item, fields: snapshotItemFields(item) };
             }),
-            tables: state.tables.slice()
+            tables: state.tables.slice(),
+            undoMode: state.undoMode || ""
         };
     }
 
     function restoreUndoSnapshot(snapshot) {
         state.blocks = snapshot.blocks;
         state.items = snapshot.items;
+        state.ignoredItems = snapshot.ignoredItems || [];
         state.tables = snapshot.tables;
         (snapshot.itemFields || []).forEach(function (entry) {
             var item = entry && entry.item;
@@ -4384,6 +4540,115 @@
                 delete item._remapKey;
             }
         });
+    }
+
+    function remapAfterAppliedItems(appliedItems, revisionMode) {
+        var origActive = state.items.slice();
+        var origIgnored = state.ignoredItems.slice();
+        var appliedList = (appliedItems || []).filter(Boolean);
+        if (!appliedList.length) {
+            return { droppedActive: [], remapMatched: true };
+        }
+        var allLive = origActive.concat(origIgnored);
+        var remapPrefix = "zhproof-remap-" + (++remapKeySeq) + "-";
+        var liveByKey = {};
+        var isIgnoredKey = {};
+        var keyByLive = new Map();
+        allLive.forEach(function (liveItem, index) {
+            var key = remapPrefix + index;
+            liveItem._remapKey = key;
+            liveByKey[key] = liveItem;
+            keyByLive.set(liveItem, key);
+            if (index >= origActive.length) {
+                isIgnoredKey[key] = true;
+            }
+        });
+        var workingBlocks = state.blocks;
+        var workingList = allLive.slice();
+        try {
+            appliedList.forEach(function (appliedItem) {
+                var targetKey = keyByLive.get(appliedItem) || (appliedItem && appliedItem._remapKey);
+                var targetInList = null;
+                if (targetKey) {
+                    for (var wi = 0; wi < workingList.length; wi += 1) {
+                        if (workingList[wi] && workingList[wi]._remapKey === targetKey) {
+                            targetInList = workingList[wi];
+                            break;
+                        }
+                    }
+                }
+                if (!targetInList) {
+                    targetInList = appliedItem;
+                }
+                var remapped = core.remapAfterApply
+                    ? core.remapAfterApply(workingBlocks, workingList, targetInList, revisionMode)
+                    : {
+                        blocks: workingBlocks,
+                        items: workingList.filter(function (entry) { return entry !== targetInList; })
+                    };
+                workingBlocks = remapped && remapped.blocks ? remapped.blocks : workingBlocks;
+                workingList = remapped && Array.isArray(remapped.items) ? remapped.items : [];
+            });
+        } finally {
+            clearRemapKeys(allLive);
+        }
+
+        var survivingActive = [];
+        var survivingIgnored = [];
+        var matchedKeys = {};
+        var remapMatched = true;
+        workingList.forEach(function (cloneItem) {
+            if (!cloneItem) {
+                remapMatched = false;
+                return;
+            }
+            var key = cloneItem._remapKey;
+            var liveItem = key && Object.prototype.hasOwnProperty.call(liveByKey, key)
+                ? liveByKey[key]
+                : (allLive.indexOf(cloneItem) !== -1 ? cloneItem : null);
+            if (!liveItem || (key && matchedKeys[key])) {
+                remapMatched = false;
+                return;
+            }
+            if (key) {
+                matchedKeys[key] = true;
+            }
+            if (liveItem !== cloneItem) {
+                Object.keys(cloneItem).forEach(function (field) {
+                    if (field === "_remapKey") {
+                        return;
+                    }
+                    if (liveItem[field] !== cloneItem[field]) {
+                        liveItem[field] = cloneItem[field];
+                    }
+                });
+            }
+            if (key && isIgnoredKey[key]) {
+                survivingIgnored.push(liveItem);
+            } else {
+                survivingActive.push(liveItem);
+            }
+        });
+        clearRemapKeys(workingList);
+
+        var appliedSet = new Set(appliedList);
+        if (remapMatched) {
+            state.blocks = workingBlocks;
+            state.items = survivingActive;
+            state.ignoredItems = survivingIgnored;
+            var droppedActive = origActive.filter(function (liveItem) {
+                return !appliedSet.has(liveItem) && survivingActive.indexOf(liveItem) === -1;
+            });
+            return { droppedActive: droppedActive, remapMatched: true };
+        }
+        // 映射异常时退回 remap 结果并整体重绘，避免残留卡片闭包绑定旧对象。
+        state.blocks = workingBlocks;
+        state.items = survivingActive.length ? survivingActive : workingList.filter(Boolean);
+        state.ignoredItems = survivingIgnored;
+        allLive.forEach(function (liveItem) {
+            liveItem._cardEl = null;
+        });
+        return { droppedActive: [], remapMatched: false };
     }
 
     function applySingleProofItem(item, btnEl) {
@@ -4423,85 +4688,16 @@
                     return;
                 }
                 state.undoOps = result.undoOps || [];
+                state.undoMode = mode;
                 updateUndoButton();
 
-                // remapAfterApply 返回的是 item 浅拷贝，而残留卡片的闭包仍绑定旧对象。
-                // 借用临时 _remapKey（浅拷贝会保留）建立克隆与原 live item 的对应关系，
-                // 再把新偏移就地写回旧对象，并立即清理临时属性。
-                var liveItems = state.items.slice();
-                var remapPrefix = "zhproof-remap-" + (++remapKeySeq) + "-";
-                var liveByKey = {};
-                liveItems.forEach(function (liveItem, index) {
-                    var key = remapPrefix + index;
-                    liveItem._remapKey = key;
-                    liveByKey[key] = liveItem;
-                });
-                var remapped;
-                try {
-                    remapped = core.remapAfterApply
-                        ? core.remapAfterApply(state.blocks, liveItems, item, mode === "revision")
-                        : {
-                            blocks: state.blocks,
-                            items: liveItems.filter(function (liveItem) { return liveItem !== item; })
-                        };
-                } finally {
-                    clearRemapKeys(liveItems);
-                }
-
-                var remappedItems = (remapped && Array.isArray(remapped.items)) ? remapped.items : [];
-                var survivingLiveItems = [];
-                var matchedLiveItems = [];
-                var remapMatched = true;
-                remappedItems.forEach(function (cloneItem) {
-                    if (!cloneItem) {
-                        remapMatched = false;
-                        return;
-                    }
-                    var liveItem = null;
-                    if (liveItems.indexOf(cloneItem) !== -1) {
-                        liveItem = cloneItem;
-                    } else if (
-                        cloneItem._remapKey &&
-                        Object.prototype.hasOwnProperty.call(liveByKey, cloneItem._remapKey)
-                    ) {
-                        liveItem = liveByKey[cloneItem._remapKey];
-                    }
-                    if (!liveItem || matchedLiveItems.indexOf(liveItem) !== -1) {
-                        remapMatched = false;
-                        return;
-                    }
-                    if (liveItem !== cloneItem) {
-                        Object.keys(cloneItem).forEach(function (field) {
-                            if (field === "_remapKey") {
-                                return;
-                            }
-                            if (liveItem[field] !== cloneItem[field]) {
-                                liveItem[field] = cloneItem[field];
-                            }
-                        });
-                    }
-                    matchedLiveItems.push(liveItem);
-                    survivingLiveItems.push(liveItem);
-                });
-                clearRemapKeys(remappedItems);
-
-                if (remapMatched) {
-                    state.blocks = remapped && remapped.blocks ? remapped.blocks : state.blocks;
-                    state.items = survivingLiveItems;
-                    var droppedItems = liveItems.filter(function (liveItem) {
-                        return liveItem !== item && matchedLiveItems.indexOf(liveItem) === -1;
-                    });
+                var remapResult = remapAfterAppliedItems([item], mode === "revision");
+                if (remapResult.remapMatched) {
                     removeItemCardIncremental(item);
-                    droppedItems.forEach(function (droppedItem) {
+                    remapResult.droppedActive.forEach(function (droppedItem) {
                         removeItemCardIncremental(droppedItem);
                     });
                 } else {
-                    // 映射异常时退回 remap 结果并整体重绘，避免残留卡片闭包绑定旧对象。
-                    state.blocks = remapped && remapped.blocks ? remapped.blocks : state.blocks;
-                    state.items = remappedItems.filter(Boolean);
-                    liveItems.forEach(function (liveItem) {
-                        liveItem._cardEl = null;
-                    });
                     renderItems();
                 }
                 updateSummaryAndCounts();
@@ -4540,33 +4736,151 @@
         var idx = state.items.indexOf(item);
         if (idx !== -1) {
             state.items.splice(idx, 1);
+            if (state.ignoredItems.indexOf(item) === -1) {
+                state.ignoredItems.push(item);
+            }
         }
         item._selected = false;
+        item._ignoredSelected = false;
         removeItemCardIncremental(item);
         updateSummaryAndCounts();
         setStatus(
-            "已忽略该条" + (removedComment ? "并移除对应批注" : "") + "，剩余 " + state.items.length + " 项。",
+            "已忽略该条" + (removedComment ? "并移除对应批注" : "") + "，剩余 " + state.items.length + " 项（可在“已忽略”中恢复）。",
             "success"
         );
     }
 
+    function ignoreSelected() {
+        if (state.scanning || state.wpsBusy || state.filter === "ignored") {
+            return;
+        }
+        var targets = getVisibleItems().filter(isItemChecked);
+        if (!targets.length) {
+            setStatus("请先勾选要忽略的建议。", "error");
+            return;
+        }
+        var btn = $("btnIgnoreSelected");
+        state.wpsBusy = true;
+        if (btn) {
+            btn.disabled = true;
+            setBtn(btn, "loader-2", "忽略中…", { size: "xs", spin: true });
+        }
+        nextPaint(function () {
+            var deletedComments = 0;
+            try {
+                if (typeof wps.removeCommentsForItems === "function") {
+                    var res = wps.removeCommentsForItems(targets) || {};
+                    deletedComments = Number(res.deleted) || 0;
+                } else if (typeof wps.removeCommentForItem === "function") {
+                    targets.forEach(function (item) {
+                        try {
+                            if (wps.removeCommentForItem(item)) {
+                                deletedComments += 1;
+                            }
+                        } catch (error) {
+                            // 单条删除失败不影响其余条目。
+                        }
+                    });
+                }
+            } catch (error) {
+                // 忽略批注删除异常，仍移除卡片。
+            } finally {
+                state.wpsBusy = false;
+            }
+            var targetSet = new Set(targets);
+            state.items = state.items.filter(function (item) {
+                return !targetSet.has(item);
+            });
+            targets.forEach(function (item) {
+                item._selected = false;
+                item._ignoredSelected = false;
+                item._cardEl = null;
+                if (state.ignoredItems.indexOf(item) === -1) {
+                    state.ignoredItems.push(item);
+                }
+            });
+            if (state.filter !== "all" && state.filter !== "ignored" && !getVisibleItems().length && state.items.length > 0) {
+                state.filter = "all";
+                updateFilterPills();
+            }
+            renderItems();
+            updateSummaryAndCounts();
+            if (deletedComments > 0) {
+                refreshDocumentInfo();
+            }
+            var msg = "已忽略 " + targets.length + " 项" +
+                (deletedComments > 0 ? "（并移除 " + deletedComments + " 条对应批注）" : "") +
+                "，剩余 " + state.items.length + " 项（可在“已忽略”中恢复）。";
+            setStatus(msg, "success");
+            toast("已忽略 " + targets.length + " 项", "success");
+        });
+    }
+
+    function restoreIgnoredItems(targets) {
+        var list = (targets || []).filter(function (item) {
+            return state.ignoredItems.indexOf(item) !== -1;
+        });
+        if (!list.length || state.wpsBusy) {
+            return;
+        }
+        var targetSet = new Set(list);
+        state.ignoredItems = state.ignoredItems.filter(function (item) {
+            return !targetSet.has(item);
+        });
+        list.forEach(function (item) {
+            item._ignoredSelected = false;
+            item._selected = isAutoFixableItem(item);
+            item._cardEl = null;
+            if (state.items.indexOf(item) === -1) {
+                state.items.push(item);
+            }
+        });
+        sortItemsByOrder(state.items);
+        var reAdded = 0;
+        if ($("autoAddComments") && $("autoAddComments").checked && typeof wps.addCommentsForItems === "function" && state.blocks.length) {
+            try {
+                var res = wps.addCommentsForItems(state.blocks, list) || {};
+                reAdded = countOf(res.added);
+                if (reAdded > 0) {
+                    refreshDocumentInfo();
+                }
+            } catch (error) {
+                reAdded = 0;
+            }
+        }
+        if (!state.ignoredItems.length && state.filter === "ignored") {
+            state.filter = "all";
+            updateFilterPills();
+        }
+        renderItems();
+        updateSummaryAndCounts();
+        var msg = "已恢复 " + list.length + " 项建议" + (reAdded > 0 ? "（并补回 " + reAdded + " 条批注）" : "") + "。";
+        setStatus(msg, "success");
+        toast("已恢复 " + list.length + " 项", "success");
+    }
+
+    function restoreSelectedIgnored() {
+        var targets = state.ignoredItems.filter(isIgnoredChecked);
+        if (!targets.length) {
+            setStatus("请先勾选要恢复的建议。", "error");
+            return;
+        }
+        restoreIgnoredItems(targets);
+    }
+
     function applySelected() {
-        if (state.scanning || state.wpsBusy) {
+        if (state.scanning || state.wpsBusy || state.filter === "ignored") {
             return;
         }
         if (!state.blocks.length || !state.items.length) {
             setStatus("请先执行一次校对。", "error");
             return;
         }
-        var selected = core.selectedFixable ? core.selectedFixable(state.items) : state.items.filter(function (item) {
-            return item._selected !== false && isSelectableItem(item);
-        });
-        var blocked = selected.filter(isObjectItem);
-        var items = selected.filter(function (item) {
-            return !isObjectItem(item);
-        });
+        var visibleChecked = getVisibleItems().filter(isItemChecked);
+        var blocked = visibleChecked.filter(function (item) { return !isAutoFixableItem(item); });
+        var items = visibleChecked.filter(isAutoFixableItem);
         if (!items.length) {
-            setStatus("没有可应用的修改项；含图片/链接等对象的段落只能人工处理。", "error");
+            setStatus("当前筛选下没有可应用的已勾选修改项；含对象或仅提示条目只能人工处理或批量忽略。", "error");
             return;
         }
         var mode = $("modeRevision") && $("modeRevision").checked ? "revision" : "suggest";
@@ -4578,38 +4892,41 @@
         }
         setStatus("正在写入 " + items.length + " 处校对修改…", "loading");
         nextPaint(function () {
-            state.undoSnapshot = { blocks: state.blocks, items: state.items, tables: state.tables };
+            state.undoSnapshot = captureUndoSnapshot();
             try {
                 clearPreviewRanges();
                 var result = wps.applyItems(state.blocks, items, mode) || {};
+                var appliedCount = Number(result.applied) || 0;
+                var appliedItems = Array.isArray(result.appliedItems)
+                    ? result.appliedItems
+                    : (appliedCount === items.length ? items.slice().reverse() : []);
                 state.undoOps = result.undoOps || [];
+                state.undoMode = mode;
                 updateUndoButton();
-                state.blocks = [];
-                state.tables = [];
-                state.items = [];
-                state.scanFinished = false;
-                state.filter = "all";
-                updateFilterPills();
+                if (appliedItems.length > 0) {
+                    remapAfterAppliedItems(appliedItems, mode === "revision");
+                }
+                if (state.filter !== "all" && state.filter !== "ignored" && !getVisibleItems().length && state.items.length > 0) {
+                    state.filter = "all";
+                    updateFilterPills();
+                }
                 renderItems();
                 updateSummaryAndCounts();
                 refreshDocumentInfo();
                 var skippedCount = countOf(result.skipped);
                 var message =
                     (mode === "revision"
-                        ? "已写入 " + (Number(result.applied) || 0) + " 处修订；可在 WPS“审阅”中接受/拒绝，或使用本面板按钮。"
-                        : "已应用 " + (Number(result.applied) || 0) + " 处修改。建议重新校对以刷新位置。") +
-                    (blocked.length ? " 已跳过 " + blocked.length + " 处含对象的修改。" : "") +
+                        ? "已写入 " + appliedCount + " 处修订，剩余 " + state.items.length + " 项可继续处理（请在 WPS“审阅”中接受或拒绝修订）。"
+                        : "已应用 " + appliedCount + " 处修改，剩余 " + state.items.length + " 项可继续处理。") +
+                    (blocked.length ? " 已跳过 " + blocked.length + " 处不可自动应用项。" : "") +
                     (skippedCount ? " 另有 " + skippedCount + " 处未写入（原文已变更或定位失败）。" : "");
                 setStatus(message, skippedCount ? "warning" : "success");
-                toast("已应用 " + (Number(result.applied) || 0) + " 处", skippedCount ? "warning" : "success");
+                toast("已应用 " + appliedCount + " 处", skippedCount ? "warning" : "success");
             } catch (error) {
                 setStatus("应用失败：" + errorMessage(error), "error");
                 toast("应用失败", "error");
             } finally {
                 state.wpsBusy = false;
-                if (applyBtn) {
-                    setBtn(applyBtn, "check-check", "应用勾选项", { size: "xs" });
-                }
                 updateBatchUI();
             }
         });
@@ -4630,11 +4947,13 @@
             return;
         }
         state.wpsBusy = true;
+        var lastMode = state.undoMode || "";
         setStatus("正在撤销上次应用…", "loading");
         nextPaint(function () {
             try {
                 var result = wps.undoItems(state.undoOps) || {};
                 state.undoOps = [];
+                state.undoMode = "";
                 updateUndoButton();
                 if (state.undoSnapshot) {
                     restoreUndoSnapshot(state.undoSnapshot);
@@ -4645,8 +4964,11 @@
                 }
                 refreshDocumentInfo();
                 var undoFailed = countOf(result.skipped);
+                var note = lastMode === "revision"
+                    ? "（修订模式下将以反向修订写回原文；如需完全抹除修订痕迹，请按 Ctrl+Z 或在 WPS“审阅”中处理。）"
+                    : "";
                 setStatus(
-                    "已撤销本次应用的 " + (Number(result.applied) || 0) + " 处修改。" +
+                    "已撤销本次应用的 " + (Number(result.applied) || 0) + " 处修改。" + note +
                         (undoFailed ? " 有 " + undoFailed + " 处未能撤销。" : ""),
                     undoFailed ? "warning" : "success"
                 );
@@ -4659,76 +4981,22 @@
         });
     }
 
-    function acceptRevisions() {
-        if (state.wpsBusy) {
-            return;
-        }
-        var btn = $("btnAcceptRevisions");
-        state.wpsBusy = true;
-        if (btn) {
-            btn.disabled = true;
-            setBtn(btn, "loader-2", "处理中…", { size: "xs", spin: true });
-        }
-        setStatus("正在接受文档中的全部修订…", "loading");
-        nextPaint(function () {
-            try {
-                wps.acceptAllRevisions();
-                setStatus("已接受文档中的全部修订。", "success");
-                toast("已接受全部修订", "success");
-                refreshDocumentInfo();
-            } catch (error) {
-                setStatus("接受修订失败：" + errorMessage(error), "error");
-                toast("接受修订失败", "error");
-            } finally {
-                state.wpsBusy = false;
-                if (btn) {
-                    btn.disabled = false;
-                    setBtn(btn, "check-circle", "接受全部修订", { size: "xs" });
-                }
-            }
-        });
-    }
-
-    function rejectRevisions() {
-        if (state.wpsBusy) {
-            return;
-        }
-        var btn = $("btnRejectRevisions");
-        state.wpsBusy = true;
-        if (btn) {
-            btn.disabled = true;
-            setBtn(btn, "loader-2", "处理中…", { size: "xs", spin: true });
-        }
-        setStatus("正在拒绝文档中的全部修订…", "loading");
-        nextPaint(function () {
-            try {
-                wps.rejectAllRevisions();
-                setStatus("已拒绝文档中的全部修订。", "success");
-                toast("已拒绝全部修订", "success");
-                refreshDocumentInfo();
-            } catch (error) {
-                setStatus("拒绝修订失败：" + errorMessage(error), "error");
-                toast("拒绝修订失败", "error");
-            } finally {
-                state.wpsBusy = false;
-                if (btn) {
-                    btn.disabled = false;
-                    setBtn(btn, "x-circle", "拒绝全部修订", { size: "xs" });
-                }
-            }
-        });
-    }
-
     function toggleSelectAll() {
-        var selectable = state.items.filter(isSelectableItem);
-        var allSelected = selectable.length > 0 && selectable.every(function (item) {
-            return item._selected !== false;
-        });
-        state.items.forEach(function (item) {
-            if (isSelectableItem(item)) {
+        var visible = getVisibleItems();
+        if (!visible.length) {
+            return;
+        }
+        if (state.filter === "ignored") {
+            var allIgnoredSelected = visible.every(isIgnoredChecked);
+            visible.forEach(function (item) {
+                item._ignoredSelected = !allIgnoredSelected;
+            });
+        } else {
+            var allSelected = visible.every(isItemChecked);
+            visible.forEach(function (item) {
                 item._selected = !allSelected;
-            }
-        });
+            });
+        }
         renderItems();
         updateSummaryAndCounts();
     }
@@ -6512,8 +6780,8 @@
         on("btnUndo", "click", undoLastApply);
         on("btnSelectAll", "click", toggleSelectAll);
         on("btnApply", "click", applySelected);
-        on("btnAcceptRevisions", "click", acceptRevisions);
-        on("btnRejectRevisions", "click", rejectRevisions);
+        on("btnIgnoreSelected", "click", ignoreSelected);
+        on("btnRestoreIgnored", "click", restoreSelectedIgnored);
         on("btnReloadKb", "click", function () {
             loadKbs().then(function () {
                 toast("知识库列表已刷新", "success");

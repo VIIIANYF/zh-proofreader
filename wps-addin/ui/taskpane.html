@@ -4,14 +4,14 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>zhproof 校对助手</title>
-    <link rel="stylesheet" href="taskpane.css?v=0.5.4">
+    <link rel="stylesheet" href="taskpane.css?v=0.5.5-beta1">
 </head>
 <body data-page="taskpane">
     <header class="app-header">
         <div class="brand-line">
             <span class="brand-mark" data-icon="brand-logo" data-icon-size="md"></span>
             <span class="brand-name">zhproof 校对助手</span>
-            <span class="version-pill">v0.5.4</span>
+            <span class="version-pill">v0.5.5-beta1</span>
             <span class="spacer"></span>
             <button type="button" id="btnQuickSettings" class="icon-btn subtle header-action" title="打开配置中心" aria-label="打开配置中心">
                 <span data-icon="settings" data-icon-size="sm"></span>
@@ -137,14 +137,16 @@
                 <button type="button" class="pill-btn" data-filter="typo">错别字 <span class="count" id="filterCount-typo">0</span></button>
                 <button type="button" class="pill-btn" data-filter="logic">逻辑/术语 <span class="count" id="filterCount-logic">0</span></button>
                 <button type="button" class="pill-btn" data-filter="punct">标点/格式 <span class="count" id="filterCount-punct">0</span></button>
+                <button type="button" class="pill-btn hidden" data-filter="other" id="filterBtn-other">其他 <span class="count" id="filterCount-other">0</span></button>
                 <button type="button" class="pill-btn" data-filter="object">含对象 <span class="count" id="filterCount-object">0</span></button>
+                <button type="button" class="pill-btn hidden" data-filter="ignored" id="filterBtn-ignored">已忽略 <span class="count" id="filterCount-ignored">0</span></button>
             </div>
 
             <div id="batchRow" class="toolbar hidden">
                 <button type="button" id="btnSelectAll" class="mini ghost"><span data-icon="check-square" data-icon-size="xs"></span><span class="btn-label">全选</span></button>
                 <button type="button" id="btnApply" class="mini"><span data-icon="check-check" data-icon-size="xs"></span><span class="btn-label">应用勾选项</span></button>
-                <button type="button" id="btnAcceptRevisions" class="mini ghost"><span data-icon="check-circle" data-icon-size="xs"></span><span class="btn-label">接受全部修订</span></button>
-                <button type="button" id="btnRejectRevisions" class="mini ghost"><span data-icon="x-circle" data-icon-size="xs"></span><span class="btn-label">拒绝全部修订</span></button>
+                <button type="button" id="btnIgnoreSelected" class="mini ghost"><span data-icon="eye-off" data-icon-size="xs"></span><span class="btn-label">忽略所选项</span></button>
+                <button type="button" id="btnRestoreIgnored" class="mini hidden"><span data-icon="undo-2" data-icon-size="xs"></span><span class="btn-label">恢复所选项</span></button>
             </div>
 
             <div id="results" class="results"></div>
@@ -243,11 +245,11 @@
     <div id="toast" class="toast hidden"></div>
     <footer class="status-bar"><span id="statusBar"><span data-icon="info" data-icon-size="xs"></span><span>就绪</span></span></footer>
 
-    <script src="../js/util.js?v=0.5.4"></script>
-    <script src="../js/core.js?v=0.5.4"></script>
-    <script src="../js/wps-api.js?v=0.5.4"></script>
-    <script src="../js/icons.js?v=0.5.4"></script>
+    <script src="../js/util.js?v=0.5.5-beta1"></script>
+    <script src="../js/core.js?v=0.5.5-beta1"></script>
+    <script src="../js/wps-api.js?v=0.5.5-beta1"></script>
+    <script src="../js/icons.js?v=0.5.5-beta1"></script>
     <script src="../.debugTemp/wpsjsrpcsdk.js"></script>
-    <script src="../js/taskpane.js?v=0.5.4"></script>
+    <script src="../js/taskpane.js?v=0.5.5-beta1"></script>
 </body>
 </html>

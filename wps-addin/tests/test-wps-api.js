@@ -1274,40 +1274,141 @@ function makeRevisionHarness(paragraphText, revisions, base) {
     assert.strictEqual(refreshed, 1);
 }
 
-// 12) acceptAllRevisions / rejectAllRevisions：0 修订短路，非 0 时暂停/恢复 ScreenUpdating。
+// 12) 安全清理与新接口：移除文档级 AcceptAll/RejectAll，新增批量删批注、锚定预览高亮与 appliedItems 返回。
 {
-    let acceptCalls = 0;
-    let rejectCalls = 0;
-    let revCount = 0;
+    assert.strictEqual(wps.acceptAllRevisions, undefined, "acceptAllRevisions must be removed");
+    assert.strictEqual(wps.rejectAllRevisions, undefined, "rejectAllRevisions must be removed");
+
+    // 12a) removeCommentsForItems：单次 ScreenUpdating 暂停，仅删除目标条目的 zhproof 批注。
     const trace = [];
+    const comments = [
+        { Range: { Text: "【zhproof #1｜错别字】a" }, Scope: {}, deleted: false, Delete() { this.deleted = true; } },
+        { Range: { Text: "【zhproof #2｜标点】b" }, Scope: {}, deleted: false, Delete() { this.deleted = true; } },
+        { Range: { Text: "人工批注，不可误删" }, Scope: {}, deleted: false, Delete() { this.deleted = true; } },
+        { Range: { Text: "【zhproof #3｜格式】c" }, Scope: {}, deleted: false, Delete() { this.deleted = true; } }
+    ];
     global.window.Application = {
         _su: true,
         get ScreenUpdating() { return this._su; },
         set ScreenUpdating(v) { trace.push(v); this._su = v; },
         ScreenRefresh() {},
         ActiveDocument: {
-            Revisions: {
-                get Count() { return revCount; },
-                AcceptAll() { acceptCalls += 1; revCount = 0; },
-                RejectAll() { rejectCalls += 1; revCount = 0; }
+            Comments: {
+                get Count() { return comments.length; },
+                Item(i) { return comments[i - 1]; }
             }
         }
     };
-    wps.acceptAllRevisions();
-    wps.rejectAllRevisions();
-    assert.strictEqual(acceptCalls, 0);
-    assert.strictEqual(rejectCalls, 0);
-    assert.deepStrictEqual(trace, []);
-
-    revCount = 3;
-    wps.acceptAllRevisions();
-    assert.strictEqual(acceptCalls, 1);
+    const item1 = { _commentTag: "【zhproof #1】" };
+    const item3 = { _commentTag: "【zhproof #3】" };
+    const itemNone = { _commentTag: "【zhproof #9】" };
+    const rm = wps.removeCommentsForItems([item1, item3, itemNone]);
+    assert.strictEqual(rm.deleted, 2);
+    assert.strictEqual(comments[0].deleted, true);
+    assert.strictEqual(comments[1].deleted, false);
+    assert.strictEqual(comments[2].deleted, false);
+    assert.strictEqual(comments[3].deleted, true);
+    assert.strictEqual(item1._commentTag, "");
+    assert.strictEqual(item3._commentTag, "");
     assert.deepStrictEqual(trace, [false, true]);
 
-    revCount = 2;
-    wps.rejectAllRevisions();
-    assert.strictEqual(rejectCalls, 1);
-    assert.deepStrictEqual(trace, [false, true, false, true]);
+    // 12b) highlightPreview：含隐藏控制字符时按锚定故事区坐标高亮，不偏移。
+    const storyText = "前\u0005\u0005文错别字后文";
+    const visibleText = "前文错别字后文";
+    const highlighted = [];
+    const docHL = {
+        Paragraphs: {
+            Count: 1,
+            Item() {
+                return {
+                    Range: { Start: 0, End: storyText.length, Text: visibleText }
+                };
+            }
+        },
+        Range(start, end) {
+            return {
+                Start: start,
+                End: end,
+                Text: storyText.slice(start, end),
+                HighlightColorIndex: 0
+            };
+        }
+    };
+    const origRange = docHL.Range;
+    docHL.Range = function (start, end) {
+        const r = origRange(start, end);
+        Object.defineProperty(r, "HighlightColorIndex", {
+            get() { return this._h || 0; },
+            set(v) { this._h = v; if (v === 7) highlighted.push({ start: r.Start, end: r.End, text: r.Text }); }
+        });
+        return r;
+    };
+    global.window.Application = {
+        ScreenUpdating: true,
+        ScreenRefresh() {},
+        ActiveDocument: docHL
+    };
+    const hlBlocks = [{
+        index: 0,
+        kind: "paragraph",
+        text: visibleText,
+        range_start: 0,
+        range_end: visibleText.length,
+        paragraph_number: 1
+    }];
+    const hlItems = [{
+        paragraph_index: 0,
+        start: 2,
+        end: 5,
+        original: "错别字",
+        revised: "正确词",
+        fixable: true
+    }];
+    const ranges = wps.highlightPreview(hlBlocks, hlItems);
+    assert.strictEqual(ranges.length, 1);
+    assert.strictEqual(highlighted.length, 1);
+    assert.strictEqual(highlighted[0].text, "错别字", "highlightPreview must land on anchored text despite hidden chars");
+
+    // 12c) applyItems：返回 appliedItems，且仅包含实际写入成功的项。
+    let docStr = "甲错乙对丙";
+    const docApply = {
+        TrackRevisions: true,
+        Paragraphs: {
+            Count: 1,
+            Item() {
+                return { Range: { Start: 0, End: docStr.length, Text: docStr } };
+            }
+        },
+        Range(s, e) {
+            return {
+                Start: s,
+                End: e,
+                get Text() { return docStr.slice(s, e); },
+                set Text(v) { docStr = docStr.slice(0, s) + v + docStr.slice(e); }
+            };
+        },
+        Comments: { Count: 0, Item() { return null; } }
+    };
+    global.window.Application = {
+        ScreenUpdating: true,
+        ScreenRefresh() {},
+        ActiveDocument: docApply
+    };
+    const apBlocks = [{
+        index: 0,
+        kind: "paragraph",
+        text: docStr,
+        range_start: 0,
+        range_end: docStr.length,
+        paragraph_number: 1
+    }];
+    const okItem = { paragraph_index: 0, start: 1, end: 2, original: "错", revised: "正", fixable: true };
+    const staleItem = { paragraph_index: 0, start: 3, end: 4, original: "不存在", revised: "改", fixable: true };
+    const apRes = wps.applyItems(apBlocks, [okItem, staleItem], "revision");
+    assert.strictEqual(apRes.applied, 1);
+    assert.strictEqual(apRes.skipped.length, 1);
+    assert.deepStrictEqual(apRes.appliedItems, [okItem]);
+    assert.strictEqual(docStr, "甲正乙对丙");
 }
 
 // 13) 同段重复词上的批注漂移：Scope 文本仍等于原文但上下文对不上时必须拒绝，

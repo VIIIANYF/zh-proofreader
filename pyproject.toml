@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "zhproof"
-version = "0.5.4"
+version = "0.5.5b1"
 description = "本地自用中文校对工具：错别字/标点/搭配规则 + 自定义词库白名单，核心零第三方依赖"
 readme = "README.md"
 requires-python = ">=3.10"

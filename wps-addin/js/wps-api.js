@@ -1784,22 +1784,47 @@
         var doc = getActiveDocument();
         var map = blockMap(blocks);
         var ranges = [];
+        var blockCache = {};
         return withScreenUpdatingPaused(app, function () {
             (items || []).forEach(function (item) {
-                if (!item.fixable || item.has_objects) {
+                if (!item || item.fixable === false || item.has_objects) {
                     return;
                 }
                 var block = map[item.paragraph_index];
                 if (!block || block.has_objects) {
                     return;
                 }
-                var absolute = core.absoluteRange(block, item);
-                var end = absolute.end;
-                if (end <= absolute.start) {
-                    end = absolute.start + 1;
+                var resolved = resolveBlockRange(block, doc, blockCache);
+                if (!resolved) {
+                    return;
+                }
+                var sub = resolveItemSubRange(doc, block, resolved, item);
+                if (!sub) {
+                    return;
+                }
+                var subStart = sub.start;
+                var subEnd = sub.end;
+                if (subEnd <= subStart) {
+                    var storyStart = toNumber(resolved.range.Start);
+                    var storyEnd =
+                        resolved.range.End != null && toNumber(resolved.range.End) > storyStart
+                            ? toNumber(resolved.range.End)
+                            : storyStart +
+                              Math.max(
+                                  String(block.text || "").length,
+                                  Number(block.original_length) || 0
+                              ) +
+                              16;
+                    if (subStart + 1 <= storyEnd) {
+                        subEnd = subStart + 1;
+                    } else if (subStart - 1 >= storyStart) {
+                        subStart = subStart - 1;
+                    } else {
+                        subEnd = subStart + 1;
+                    }
                 }
                 try {
-                    var range = doc.Range(absolute.start, end);
+                    var range = doc.Range(subStart, subEnd);
                     range.HighlightColorIndex = 7;
                     ranges.push(range);
                 } catch (error) {
@@ -1895,6 +1920,7 @@
         // 块间倒序 + 块内倒序：贴前的修改不会移动贴后项的位置。
         var groups = core.planBlockOps(allowedBlocks, allowedItems);
         var applied = 0;
+        var appliedItems = [];
         var undoOps = [];
         var skipped = [];
         var located = { index: 0, exact: 0, cell: 0, fingerprint: 0 };
@@ -1940,6 +1966,7 @@
                                         text: String(op.item.original || "")
                                     });
                                     applied += 1;
+                                    appliedItems.push(op.item);
                                     located.comment_scope = (located.comment_scope || 0) + 1;
                                     try {
                                         liveComment.Delete();
@@ -2056,6 +2083,7 @@
                         text: String(op.item.original || "")
                     });
                     applied += 1;
+                    appliedItems.push(op.item);
                     removeCommentFromDoc(doc, op.item, commentCache);
                     workingBlock = core.applyItemToBlockSnapshot(workingBlock, op.item);
                     carryRawSnapshot(workingBlock);
@@ -2079,6 +2107,7 @@
         }
         return {
             applied: applied,
+            appliedItems: appliedItems,
             skipped: skipped,
             undoOps: undoOps,
             located: located
@@ -2118,38 +2147,6 @@
         } catch (error) {
             return 0;
         }
-    }
-
-    function acceptAllRevisions() {
-        var app = null;
-        try { app = getApplication(); } catch (e) { app = null; }
-        var doc = getActiveDocument();
-        try {
-            if (doc.Revisions && toNumber(doc.Revisions.Count) === 0) {
-                return;
-            }
-        } catch (error) {
-            // 无法读取 Count 时继续执行 AcceptAll。
-        }
-        withScreenUpdatingPaused(app, function () {
-            doc.Revisions.AcceptAll();
-        });
-    }
-
-    function rejectAllRevisions() {
-        var app = null;
-        try { app = getApplication(); } catch (e) { app = null; }
-        var doc = getActiveDocument();
-        try {
-            if (doc.Revisions && toNumber(doc.Revisions.Count) === 0) {
-                return;
-            }
-        } catch (error) {
-            // 无法读取 Count 时继续执行 RejectAll。
-        }
-        withScreenUpdatingPaused(app, function () {
-            doc.Revisions.RejectAll();
-        });
     }
 
     function getDocumentName() {
@@ -2377,6 +2374,26 @@
         item._commentRef = null;
         item._commentTag = "";
         return true;
+    }
+
+    function removeCommentsForItems(items) {
+        var app = null;
+        try { app = getApplication(); } catch (e) { app = null; }
+        var doc = getActiveDocument();
+        var deleted = 0;
+        var list = Array.isArray(items) ? items : [];
+        if (!list.length) {
+            return { deleted: 0 };
+        }
+        var commentCache = { built: false, byTag: {} };
+        withScreenUpdatingPaused(app, function () {
+            list.forEach(function (item) {
+                if (removeCommentFromDoc(doc, item, commentCache)) {
+                    deleted += 1;
+                }
+            });
+        });
+        return { deleted: deleted };
     }
 
     function clearProofComments() {
@@ -3010,14 +3027,13 @@
         applySingleItem: applySingleItem,
         undoItems: undoItems,
         getRevisionCount: getRevisionCount,
-        acceptAllRevisions: acceptAllRevisions,
-        rejectAllRevisions: rejectAllRevisions,
         getDocumentName: getDocumentName,
         getDocumentInfo: getDocumentInfo,
         setTrackRevisions: setTrackRevisions,
         addCommentsForItems: addCommentsForItems,
         findCommentForItem: findCommentForItem,
         removeCommentForItem: removeCommentForItem,
+        removeCommentsForItems: removeCommentsForItems,
         clearProofComments: clearProofComments,
         locateReviewCommentRange: locateReviewCommentRange,
         addReviewComments: addReviewComments,

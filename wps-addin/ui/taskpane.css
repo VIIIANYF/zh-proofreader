@@ -1533,7 +1533,9 @@ button.primary.mini {
 }
 
 .item.ignored {
-    opacity: 0.45;
+    opacity: 0.78;
+    border-style: dashed;
+    background: #f9fafb;
 }
 
 .item-head {

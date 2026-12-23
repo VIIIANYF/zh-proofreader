@@ -4,14 +4,14 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>zhproof 校对助手</title>
-    <link rel="stylesheet" href="taskpane.css?v=0.5.5-beta1">
+    <link rel="stylesheet" href="taskpane.css?v=0.5.5-beta2">
 </head>
 <body data-page="taskpane">
     <header class="app-header">
         <div class="brand-line">
             <span class="brand-mark" data-icon="brand-logo" data-icon-size="md"></span>
             <span class="brand-name">zhproof 校对助手</span>
-            <span class="version-pill">v0.5.5-beta1</span>
+            <span class="version-pill">v0.5.5-beta2</span>
             <span class="spacer"></span>
             <button type="button" id="btnQuickSettings" class="icon-btn subtle header-action" title="打开配置中心" aria-label="打开配置中心">
                 <span data-icon="settings" data-icon-size="sm"></span>
@@ -95,20 +95,15 @@
             </div>
 
             <div class="card compact workflow-card">
-                <div class="card-title"><span data-icon="git-compare" data-icon-size="sm"></span><span>处理方式</span></div>
+                <div class="card-head">
+                    <span class="card-title"><span data-icon="git-compare" data-icon-size="sm"></span><span>处理方式</span></span>
+                    <button type="button" id="btnClearComments" class="mini ghost" title="仅删除 zhproof 创建的文字校对批注，不影响人工批注或科学性审校批注"><span data-icon="eraser" data-icon-size="xs"></span><span class="btn-label">清除校对批注</span></button>
+                </div>
                 <div class="switch-row">
                     <label class="check strong"><input id="modeRevision" type="checkbox" checked> 修订留痕应用</label>
                     <label class="check strong"><input id="autoAddComments" type="checkbox" checked> 自动以批注呈现</label>
                 </div>
                 <div class="hint">修订留痕：应用时以 WPS 修订形式写入；自动批注：校对完成后把建议自动写入文档批注。</div>
-            </div>
-
-            <div class="toolbar">
-                <button type="button" id="btnAddComments" class="mini"><span data-icon="message-square-plus" data-icon-size="xs"></span><span class="btn-label">全部加批注</span></button>
-                <button type="button" id="btnClearComments" class="mini ghost"><span data-icon="eraser" data-icon-size="xs"></span><span class="btn-label">清除校对批注</span></button>
-                <button type="button" id="btnPreview" class="mini ghost"><span data-icon="highlighter" data-icon-size="xs"></span><span class="btn-label">预览高亮</span></button>
-                <button type="button" id="btnClearPreview" class="mini ghost"><span data-icon="eye-off" data-icon-size="xs"></span><span class="btn-label">清除高亮</span></button>
-                <button type="button" id="btnUndo" class="mini ghost" disabled><span data-icon="undo-2" data-icon-size="xs"></span><span class="btn-label">撤销上次</span></button>
             </div>
 
             <div id="progressWrap" class="progress-wrap hidden">
@@ -147,6 +142,7 @@
                 <button type="button" id="btnApply" class="mini"><span data-icon="check-check" data-icon-size="xs"></span><span class="btn-label">应用勾选项</span></button>
                 <button type="button" id="btnIgnoreSelected" class="mini ghost"><span data-icon="eye-off" data-icon-size="xs"></span><span class="btn-label">忽略所选项</span></button>
                 <button type="button" id="btnRestoreIgnored" class="mini hidden"><span data-icon="undo-2" data-icon-size="xs"></span><span class="btn-label">恢复所选项</span></button>
+                <button type="button" id="btnUndo" class="mini ghost" disabled><span data-icon="undo-2" data-icon-size="xs"></span><span class="btn-label">撤销上次</span></button>
             </div>
 
             <div id="results" class="results"></div>
@@ -245,11 +241,11 @@
     <div id="toast" class="toast hidden"></div>
     <footer class="status-bar"><span id="statusBar"><span data-icon="info" data-icon-size="xs"></span><span>就绪</span></span></footer>
 
-    <script src="../js/util.js?v=0.5.5-beta1"></script>
-    <script src="../js/core.js?v=0.5.5-beta1"></script>
-    <script src="../js/wps-api.js?v=0.5.5-beta1"></script>
-    <script src="../js/icons.js?v=0.5.5-beta1"></script>
+    <script src="../js/util.js?v=0.5.5-beta2"></script>
+    <script src="../js/core.js?v=0.5.5-beta2"></script>
+    <script src="../js/wps-api.js?v=0.5.5-beta2"></script>
+    <script src="../js/icons.js?v=0.5.5-beta2"></script>
     <script src="../.debugTemp/wpsjsrpcsdk.js"></script>
-    <script src="../js/taskpane.js?v=0.5.5-beta1"></script>
+    <script src="../js/taskpane.js?v=0.5.5-beta2"></script>
 </body>
 </html>

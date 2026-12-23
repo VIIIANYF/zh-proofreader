@@ -1312,62 +1312,9 @@ function makeRevisionHarness(paragraphText, revisions, base) {
     assert.strictEqual(item3._commentTag, "");
     assert.deepStrictEqual(trace, [false, true]);
 
-    // 12b) highlightPreview：含隐藏控制字符时按锚定故事区坐标高亮，不偏移。
-    const storyText = "前\u0005\u0005文错别字后文";
-    const visibleText = "前文错别字后文";
-    const highlighted = [];
-    const docHL = {
-        Paragraphs: {
-            Count: 1,
-            Item() {
-                return {
-                    Range: { Start: 0, End: storyText.length, Text: visibleText }
-                };
-            }
-        },
-        Range(start, end) {
-            return {
-                Start: start,
-                End: end,
-                Text: storyText.slice(start, end),
-                HighlightColorIndex: 0
-            };
-        }
-    };
-    const origRange = docHL.Range;
-    docHL.Range = function (start, end) {
-        const r = origRange(start, end);
-        Object.defineProperty(r, "HighlightColorIndex", {
-            get() { return this._h || 0; },
-            set(v) { this._h = v; if (v === 7) highlighted.push({ start: r.Start, end: r.End, text: r.Text }); }
-        });
-        return r;
-    };
-    global.window.Application = {
-        ScreenUpdating: true,
-        ScreenRefresh() {},
-        ActiveDocument: docHL
-    };
-    const hlBlocks = [{
-        index: 0,
-        kind: "paragraph",
-        text: visibleText,
-        range_start: 0,
-        range_end: visibleText.length,
-        paragraph_number: 1
-    }];
-    const hlItems = [{
-        paragraph_index: 0,
-        start: 2,
-        end: 5,
-        original: "错别字",
-        revised: "正确词",
-        fixable: true
-    }];
-    const ranges = wps.highlightPreview(hlBlocks, hlItems);
-    assert.strictEqual(ranges.length, 1);
-    assert.strictEqual(highlighted.length, 1);
-    assert.strictEqual(highlighted[0].text, "错别字", "highlightPreview must land on anchored text despite hidden chars");
+    // 12b) 预览高亮接口已移除（由批注、留痕与点击定位替代）。
+    assert.strictEqual(wps.highlightPreview, undefined, "highlightPreview must be removed");
+    assert.strictEqual(wps.clearHighlights, undefined, "clearHighlights must be removed");
 
     // 12c) applyItems：返回 appliedItems，且仅包含实际写入成功的项。
     let docStr = "甲错乙对丙";

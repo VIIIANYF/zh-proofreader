@@ -1778,77 +1778,6 @@
         return null;
     }
 
-    function highlightPreview(blocks, items) {
-        var app = null;
-        try { app = getApplication(); } catch (e) { app = null; }
-        var doc = getActiveDocument();
-        var map = blockMap(blocks);
-        var ranges = [];
-        var blockCache = {};
-        return withScreenUpdatingPaused(app, function () {
-            (items || []).forEach(function (item) {
-                if (!item || item.fixable === false || item.has_objects) {
-                    return;
-                }
-                var block = map[item.paragraph_index];
-                if (!block || block.has_objects) {
-                    return;
-                }
-                var resolved = resolveBlockRange(block, doc, blockCache);
-                if (!resolved) {
-                    return;
-                }
-                var sub = resolveItemSubRange(doc, block, resolved, item);
-                if (!sub) {
-                    return;
-                }
-                var subStart = sub.start;
-                var subEnd = sub.end;
-                if (subEnd <= subStart) {
-                    var storyStart = toNumber(resolved.range.Start);
-                    var storyEnd =
-                        resolved.range.End != null && toNumber(resolved.range.End) > storyStart
-                            ? toNumber(resolved.range.End)
-                            : storyStart +
-                              Math.max(
-                                  String(block.text || "").length,
-                                  Number(block.original_length) || 0
-                              ) +
-                              16;
-                    if (subStart + 1 <= storyEnd) {
-                        subEnd = subStart + 1;
-                    } else if (subStart - 1 >= storyStart) {
-                        subStart = subStart - 1;
-                    } else {
-                        subEnd = subStart + 1;
-                    }
-                }
-                try {
-                    var range = doc.Range(subStart, subEnd);
-                    range.HighlightColorIndex = 7;
-                    ranges.push(range);
-                } catch (error) {
-                    // 单个高亮失败不影响其他项。
-                }
-            });
-            return ranges;
-        });
-    }
-
-    function clearHighlights(ranges) {
-        var app = null;
-        try { app = getApplication(); } catch (e) { app = null; }
-        withScreenUpdatingPaused(app, function () {
-            (ranges || []).forEach(function (range) {
-                try {
-                    range.HighlightColorIndex = 0;
-                } catch (error) {
-                    // Range 可能已随编辑失效，忽略。
-                }
-            });
-        });
-    }
-
     function locateItem(blocks, item) {
         var doc = getActiveDocument();
         var map = blockMap(blocks);
@@ -3020,8 +2949,6 @@
         validateCommentScope: validateCommentScope,
         sliceSameBlockLeft: sliceSameBlockLeft,
         sliceSameBlockRight: sliceSameBlockRight,
-        highlightPreview: highlightPreview,
-        clearHighlights: clearHighlights,
         locateItem: locateItem,
         applyItems: applyItems,
         applySingleItem: applySingleItem,

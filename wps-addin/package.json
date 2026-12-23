@@ -1,6 +1,6 @@
 {
     "name": "zhproof",
-    "version": "0.5.5-beta1",
+    "version": "0.5.5-beta2",
     "private": true,
     "description": "zhproof 本地 AI 中文校对 WPS 加载项",
     "scripts": {

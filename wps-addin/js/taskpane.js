@@ -5,7 +5,7 @@
     var wps = window.ZhProofWps || {};
     var icons = window.ZhProofIcons || {};
 
-    var PANEL_VERSION = "0.5.5-beta1";
+    var PANEL_VERSION = "0.5.5-beta2";
     var IS_STUDIO = Boolean(document.body && document.body.getAttribute("data-page") === "studio");
     var SYNC_REV_KEY = "zhproof.sync_rev";
     var STUDIO_SECTIONS = ["dictionaries", "prompts", "kb", "providers", "embedding", "service", "review"];
@@ -60,7 +60,6 @@
         undoOps: [],
         undoSnapshot: null,
         undoMode: "",
-        previewRanges: [],
         filter: "all",
         scanning: false,
         scanAbort: null,
@@ -3473,7 +3472,8 @@
         }
         var filterRow = $("filterRow");
         var batchRow = $("batchRow");
-        var showBars = Boolean(state.items.length || state.ignoredItems.length || state.scanFinished);
+        var hasUndo = Boolean(state.undoOps && state.undoOps.length);
+        var showBars = Boolean(state.items.length || state.ignoredItems.length || state.scanFinished || hasUndo);
         if (filterRow) {
             filterRow.classList.toggle("hidden", !showBars);
         }
@@ -3670,19 +3670,6 @@
     // ------------------------------------------------------------------
     // 文字校对：状态与渲染辅助
     // ------------------------------------------------------------------
-
-    function clearPreviewRanges() {
-        if (state.previewRanges.length) {
-            try {
-                if (typeof wps.clearHighlights === "function") {
-                    wps.clearHighlights(state.previewRanges);
-                }
-            } catch (error) {
-                // 忽略失效 Range。
-            }
-        }
-        state.previewRanges = [];
-    }
 
     function nextPaint(fn) {
         if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
@@ -4040,7 +4027,7 @@
 
     function setProofBusy(flag) {
         state.scanning = Boolean(flag);
-        ["btnScanSelection", "btnScanFull", "btnAddComments"].forEach(function (id) {
+        ["btnScanSelection", "btnScanFull"].forEach(function (id) {
             var btn = $(id);
             if (btn) {
                 btn.disabled = flag;
@@ -4101,7 +4088,6 @@
         nextPaint(function () {
             var collected = null;
             try {
-                clearPreviewRanges();
                 collected = wps.collectBlocks(scope === "selection" ? "selection" : "full");
             } catch (error) {
                 proofProgress.hide();
@@ -4437,32 +4423,6 @@
         });
     }
 
-    function preview() {
-        if (!state.blocks.length || !state.items.length) {
-            setStatus("请先执行一次校对。", "error");
-            return;
-        }
-        clearPreviewRanges();
-        var items = (state.filter === "ignored" ? [] : getVisibleItems()).filter(function (item) {
-            return isItemChecked(item) && isAutoFixableItem(item);
-        });
-        if (!items.length) {
-            setStatus("当前视图下没有可预览的已勾选修改项。", "error");
-            return;
-        }
-        try {
-            state.previewRanges = wps.highlightPreview(state.blocks, items) || [];
-            setStatus("已高亮 " + state.previewRanges.length + " 处，可点击“应用勾选项”写入文档。", "success");
-        } catch (error) {
-            setStatus("预览失败：" + errorMessage(error), "error");
-        }
-    }
-
-    function clearPreview() {
-        clearPreviewRanges();
-        setStatus("已清除预览高亮。", "success");
-    }
-
     function removeItemCardIncremental(item) {
         var card = item && item._cardEl;
         if (card && card.parentNode) {
@@ -4673,7 +4633,6 @@
         nextPaint(function () {
             state.undoSnapshot = captureUndoSnapshot();
             try {
-                clearPreviewRanges();
                 var result = wps.applySingleItem(state.blocks, item, mode) || {};
                 if (!result.applied) {
                     state.undoSnapshot = null;
@@ -4894,7 +4853,6 @@
         nextPaint(function () {
             state.undoSnapshot = captureUndoSnapshot();
             try {
-                clearPreviewRanges();
                 var result = wps.applyItems(state.blocks, items, mode) || {};
                 var appliedCount = Number(result.applied) || 0;
                 var appliedItems = Array.isArray(result.appliedItems)
@@ -6773,10 +6731,7 @@
         on("btnScanFull", "click", function () { startScan("full"); });
         on("btnScanSelection", "click", function () { startScan("selection"); });
         on("btnStop", "click", stopScan);
-        on("btnAddComments", "click", function () { addCommentsForAll(false); });
         on("btnClearComments", "click", clearProofComments);
-        on("btnPreview", "click", preview);
-        on("btnClearPreview", "click", clearPreview);
         on("btnUndo", "click", undoLastApply);
         on("btnSelectAll", "click", toggleSelectAll);
         on("btnApply", "click", applySelected);

@@ -5,7 +5,7 @@
     var wps = window.ZhProofWps || {};
     var icons = window.ZhProofIcons || {};
 
-    var PANEL_VERSION = "0.5.5-beta2";
+    var PANEL_VERSION = "0.5.5-beta3";
     var IS_STUDIO = Boolean(document.body && document.body.getAttribute("data-page") === "studio");
     var SYNC_REV_KEY = "zhproof.sync_rev";
     var STUDIO_SECTIONS = ["dictionaries", "prompts", "kb", "providers", "embedding", "service", "review"];
@@ -4981,6 +4981,7 @@
         return {
             docType: "academic_paper",
             comments: [],
+            ignoredComments: [],
             markdown: "",
             statsResults: [],
             searchResults: [],
@@ -5941,6 +5942,161 @@
         return true;
     }
 
+    function sortScienceCommentsByOrder(list) {
+        list.sort(function (a, b) {
+            var oa = a && typeof a._order === "number" ? a._order : Infinity;
+            var ob = b && typeof b._order === "number" ? b._order : Infinity;
+            return oa - ob;
+        });
+    }
+
+    function buildScienceMarkdownFromComments(comments) {
+        var list = Array.isArray(comments) ? comments : [];
+        if (!list.length) {
+            return "";
+        }
+        var groups = [];
+        var map = {};
+        list.forEach(function (comment) {
+            var cat = scienceCommentCategory(comment);
+            if (!map[cat]) {
+                map[cat] = [];
+                groups.push(cat);
+            }
+            map[cat].push(comment);
+        });
+        groups.sort(function (a, b) {
+            var ra = scienceGroupRank(a);
+            var rb = scienceGroupRank(b);
+            return ra === rb ? 0 : (ra < rb ? -1 : 1);
+        });
+        var lines = ["## 科学性审校意见", ""];
+        groups.forEach(function (cat, gi) {
+            lines.push("### " + (CN_NUM[gi] || String(gi + 1)) + "、" + cat);
+            lines.push("");
+            var ordered = map[cat].map(function (c, i) {
+                return { comment: c, index: i };
+            }).sort(function (a, b) {
+                var rankA = a.comment && SEVERITY_META[a.comment.severity] ? SEVERITY_META[a.comment.severity].rank : 99;
+                var rankB = b.comment && SEVERITY_META[b.comment.severity] ? SEVERITY_META[b.comment.severity].rank : 99;
+                return rankA === rankB ? a.index - b.index : rankA - rankB;
+            });
+            ordered.forEach(function (entry, idx) {
+                var c = entry.comment || {};
+                var prefix = c.target_id ? ("[" + c.target_id + "] ") : "";
+                var sev = c.severity && SEVERITY_META[c.severity] ? ("（" + SEVERITY_META[c.severity].label + "）") : "";
+                lines.push((idx + 1) + ". " + prefix + sev + String(c.comment || c.text || "").trim());
+                if (c.anchor_text) {
+                    lines.push("   - 原文：" + String(c.anchor_text).trim());
+                }
+            });
+            lines.push("");
+        });
+        return lines.join("\n").trim();
+    }
+
+    function updateScienceActionBar() {
+        var bar = $("scienceActionBar");
+        if (!bar) {
+            return;
+        }
+        var sc = state.science || {};
+        var comments = sc.comments || [];
+        var ignored = sc.ignoredComments || [];
+        var show = Boolean(sc.finished || comments.length || ignored.length);
+        bar.classList.toggle("hidden", !show);
+        var isIgnoredView = sc.filter === "ignored";
+        var writeBtn = $("btnScienceWriteAll");
+        var exportBtn = $("btnScienceExport");
+        var copyBtn = $("btnScienceCopy");
+        var restoreBtn = $("btnScienceRestoreAll");
+        if (writeBtn) {
+            writeBtn.classList.toggle("hidden", isIgnoredView);
+            writeBtn.disabled = !comments.length;
+        }
+        if (exportBtn) {
+            exportBtn.classList.toggle("hidden", isIgnoredView);
+            exportBtn.disabled = !comments.length;
+        }
+        if (copyBtn) {
+            copyBtn.classList.toggle("hidden", isIgnoredView);
+            copyBtn.disabled = !comments.length;
+        }
+        if (restoreBtn) {
+            restoreBtn.classList.toggle("hidden", !isIgnoredView);
+            restoreBtn.disabled = !ignored.length;
+            setBtn(restoreBtn, "undo-2", ignored.length ? ("全部恢复 (" + ignored.length + ")") : "全部恢复", { size: "xs" });
+        }
+    }
+
+    function ignoreScienceComment(comment) {
+        var sc = state.science || {};
+        var comments = sc.comments || [];
+        var ignored = sc.ignoredComments || [];
+        var idx = comments.indexOf(comment);
+        if (idx === -1) {
+            return;
+        }
+        var removedComment = false;
+        if (comment._commentAdded && typeof wps.removeReviewComment === "function") {
+            try {
+                removedComment = Boolean(wps.removeReviewComment(comment));
+            } catch (error) {
+                removedComment = false;
+            }
+            if (removedComment) {
+                comment._commentAdded = false;
+            }
+        }
+        comments.splice(idx, 1);
+        if (ignored.indexOf(comment) === -1) {
+            ignored.push(comment);
+        }
+        sc.comments = comments;
+        sc.ignoredComments = ignored;
+        renderScienceFilterRow();
+        updateScienceActionBar();
+        renderScience();
+        if (removedComment) {
+            refreshDocumentInfo();
+        }
+        setStatus(
+            "已忽略该条审校意见" + (removedComment ? "并移除对应批注" : "") + "（可在“已忽略”中恢复），剩余 " + comments.length + " 条。",
+            "success"
+        );
+    }
+
+    function restoreScienceComments(targets) {
+        var sc = state.science || {};
+        var comments = sc.comments || [];
+        var ignored = sc.ignoredComments || [];
+        var list = (targets || []).filter(function (c) {
+            return ignored.indexOf(c) !== -1;
+        });
+        if (!list.length) {
+            return;
+        }
+        var targetSet = new Set(list);
+        sc.ignoredComments = ignored.filter(function (c) {
+            return !targetSet.has(c);
+        });
+        list.forEach(function (c) {
+            if (comments.indexOf(c) === -1) {
+                comments.push(c);
+            }
+        });
+        sortScienceCommentsByOrder(comments);
+        sc.comments = comments;
+        if (!sc.ignoredComments.length && sc.filter === "ignored") {
+            sc.filter = "all";
+        }
+        renderScienceFilterRow();
+        updateScienceActionBar();
+        renderScience();
+        setStatus("已恢复 " + list.length + " 条审校意见。", "success");
+        toast("已恢复 " + list.length + " 条", "success");
+    }
+
     function renderScienceFilterRow() {
         var row = $("scienceFilterRow");
         if (!row) {
@@ -5949,7 +6105,8 @@
         row.innerHTML = "";
         var sc = state.science || {};
         var comments = sc.comments || [];
-        if (!comments.length) {
+        var ignored = sc.ignoredComments || [];
+        if (!comments.length && !ignored.length) {
             sc.filter = "all";
             row.classList.add("hidden");
             return;
@@ -5971,6 +6128,9 @@
                 });
             }
         });
+        if (ignored.length > 0 || sc.filter === "ignored") {
+            filters.push({ key: "ignored", label: "已忽略", count: ignored.length });
+        }
         var active = sc.filter || "all";
         var activeValid = false;
         filters.forEach(function (filter) {
@@ -5995,6 +6155,7 @@
                 for (var i = 0; i < siblings.length; i += 1) {
                     siblings[i].classList.toggle("active", siblings[i].getAttribute("data-science-filter") === filter.key);
                 }
+                updateScienceActionBar();
                 renderScience();
             });
             row.appendChild(pill);
@@ -6026,6 +6187,7 @@
         }
         var sc = state.science || {};
         var comments = sc.comments || [];
+        var ignored = sc.ignoredComments || [];
         var parts = [];
         if (comments.length) {
             var categories = {};
@@ -6043,6 +6205,11 @@
             if (severityCounts.high || severityCounts.medium || severityCounts.low) {
                 parts.push("严重 " + severityCounts.high + " / 中等 " + severityCounts.medium + " / 建议 " + severityCounts.low);
             }
+        } else if (ignored.length) {
+            parts.push("当前无待处理修改意见");
+        }
+        if (ignored.length) {
+            parts.push("已忽略 " + ignored.length + " 条");
         }
         if (sc.sourceMode) {
             var sourceText = sc.sourceMode === "live_blocks"
@@ -6065,13 +6232,29 @@
         renderScienceSummary();
         var sc = state.science || {};
         var comments = sc.comments || [];
-        if (!comments.length) {
+        var ignored = sc.ignoredComments || [];
+        if (!comments.length && !ignored.length) {
             if (sc.finished) {
                 container.appendChild(makeDiv("hint", "本次审校未输出修改意见。可查看“审校范围与局限说明”或复制 Markdown 报告。"));
             }
             return;
         }
         var filter = sc.filter || "all";
+        var isIgnoredView = filter === "ignored";
+        if (isIgnoredView) {
+            if (!ignored.length) {
+                container.appendChild(makeDiv("hint", "当前没有已忽略的审校意见。"));
+                return;
+            }
+            ignored.forEach(function (comment) {
+                container.appendChild(renderScienceCard(comment, true));
+            });
+            return;
+        }
+        if (!comments.length) {
+            container.appendChild(makeDiv("hint", "当前没有待处理的审校意见，可在“已忽略”中查看或恢复。"));
+            return;
+        }
         if (filter.indexOf("sev:") === 0) {
             if (!SEVERITY_META[filter.slice(4)]) {
                 filter = "all";
@@ -6130,7 +6313,7 @@
                 return entry.comment;
             });
             groupComments.forEach(function (comment) {
-                container.appendChild(renderScienceCard(comment));
+                container.appendChild(renderScienceCard(comment, false));
             });
         });
     }
@@ -6148,8 +6331,8 @@
         head.appendChild(makeSpan("badge", "已写入批注"));
     }
 
-    function renderScienceCard(comment) {
-        var card = makeDiv("item science-item", "");
+    function renderScienceCard(comment, isIgnoredView) {
+        var card = makeDiv("item science-item" + (isIgnoredView ? " ignored" : ""), "");
         var head = makeDiv("item-head", "");
         if (comment.category) {
             head.appendChild(makeSpan("badge cat", comment.category));
@@ -6187,7 +6370,6 @@
         }
 
         var actions = makeDiv("item-actions", "");
-        actions.appendChild(makeSpan("spacer", ""));
         var locateBtn = document.createElement("button");
         locateBtn.type = "button";
         locateBtn.className = "mini ghost";
@@ -6204,42 +6386,65 @@
             }
         });
         actions.appendChild(locateBtn);
+        actions.appendChild(makeSpan("spacer", ""));
 
-        var writeBtn = document.createElement("button");
-        writeBtn.type = "button";
-        writeBtn.className = "mini";
-        setBtn(
-            writeBtn,
-            comment._commentAdded ? "check-circle" : "message-square-plus",
-            comment._commentAdded ? "已写入" : "写入批注",
-            { size: "xs" }
-        );
-        writeBtn.disabled = Boolean(comment._commentAdded);
-        writeBtn.addEventListener("click", function () {
-            try {
-                var result = wps.addReviewComments([comment], scienceBlocksForAnchor()) || {};
-                var added = countOf(result.added);
-                var failed = countOf(result.failed);
-                var fallbacks = countOf(result.fallbacks);
-                if (added > 0) {
-                    comment._commentAdded = true;
-                    setBtn(writeBtn, "check-circle", "已写入", { size: "xs" });
-                    writeBtn.disabled = true;
-                    markScienceCardWritten(head);
+        if (isIgnoredView) {
+            var restoreBtn = document.createElement("button");
+            restoreBtn.type = "button";
+            restoreBtn.className = "mini";
+            setBtn(restoreBtn, "undo-2", "恢复", { size: "xs" });
+            restoreBtn.title = "恢复到待处理审校意见列表";
+            restoreBtn.addEventListener("click", function () {
+                restoreScienceComments([comment]);
+            });
+            actions.appendChild(restoreBtn);
+        } else {
+            var ignoreBtn = document.createElement("button");
+            ignoreBtn.type = "button";
+            ignoreBtn.className = "mini ghost";
+            setBtn(ignoreBtn, "eye-off", "忽略", { size: "xs" });
+            ignoreBtn.title = "忽略此条意见（如已写入 WPS 批注将一并删除，可在“已忽略”中恢复）";
+            ignoreBtn.addEventListener("click", function () {
+                ignoreScienceComment(comment);
+            });
+            actions.appendChild(ignoreBtn);
+
+            var writeBtn = document.createElement("button");
+            writeBtn.type = "button";
+            writeBtn.className = "mini";
+            setBtn(
+                writeBtn,
+                comment._commentAdded ? "check-circle" : "message-square-plus",
+                comment._commentAdded ? "已写入" : "写入批注",
+                { size: "xs" }
+            );
+            writeBtn.disabled = Boolean(comment._commentAdded);
+            writeBtn.addEventListener("click", function () {
+                try {
+                    var result = wps.addReviewComments([comment], scienceBlocksForAnchor()) || {};
+                    var added = countOf(result.added);
+                    var failed = countOf(result.failed);
+                    var fallbacks = countOf(result.fallbacks);
+                    if (added > 0) {
+                        comment._commentAdded = true;
+                        setBtn(writeBtn, "check-circle", "已写入", { size: "xs" });
+                        writeBtn.disabled = true;
+                        markScienceCardWritten(head);
+                    }
+                    setStatus(
+                        "批注写入：" + added + " 条成功" +
+                            (failed ? "，" + failed + " 条失败" : "") +
+                            (fallbacks ? "（" + fallbacks + " 条锚定回退）" : ""),
+                        failed ? "warning" : "success"
+                    );
+                    refreshDocumentInfo();
+                } catch (error) {
+                    setStatus("写入批注失败：" + errorMessage(error), "error");
+                    toast("写入批注失败", "error");
                 }
-                setStatus(
-                    "批注写入：" + added + " 条成功" +
-                        (failed ? "，" + failed + " 条失败" : "") +
-                        (fallbacks ? "（" + fallbacks + " 条锚定回退）" : ""),
-                    failed ? "warning" : "success"
-                );
-                refreshDocumentInfo();
-            } catch (error) {
-                setStatus("写入批注失败：" + errorMessage(error), "error");
-                toast("写入批注失败", "error");
-            }
-        });
-        actions.appendChild(writeBtn);
+            });
+            actions.appendChild(writeBtn);
+        }
         card.appendChild(actions);
         return card;
     }
@@ -6427,9 +6632,12 @@
                     data = data || {};
                     state.science.finished = true;
                     state.scienceFinished = true;
-                    state.science.comments = (Array.isArray(data.comments) ? data.comments : []).map(function (comment) {
-                        return comment || {};
+                    state.science.comments = (Array.isArray(data.comments) ? data.comments : []).map(function (comment, idx) {
+                        var obj = comment || {};
+                        obj._order = idx;
+                        return obj;
                     });
+                    state.science.ignoredComments = [];
                     state.science.markdown = data.markdown || "";
                     if (Array.isArray(data.stats_results)) {
                         state.science.statsResults = data.stats_results;
@@ -6476,9 +6684,7 @@
                     renderScienceSummary();
                     renderScience();
                     showWarnings("scienceWarnings", state.science.warnings);
-                    if ($("scienceActionBar")) {
-                        $("scienceActionBar").classList.remove("hidden");
-                    }
+                    updateScienceActionBar();
                     scienceProgress.complete("审校完成：共 " + state.science.comments.length + " 条修改意见");
                     setScienceStage(
                         "审校完成：共 " + state.science.comments.length + " 条修改意见（仅批注，不改动正文）。",
@@ -6690,7 +6896,10 @@
     }
 
     function copyScienceMarkdown() {
-        var text = state.science.markdown || "";
+        var sc = state.science || {};
+        var text = (sc.ignoredComments && sc.ignoredComments.length > 0)
+            ? buildScienceMarkdownFromComments(sc.comments || [])
+            : (sc.markdown || buildScienceMarkdownFromComments(sc.comments || []));
         if (!text.trim()) {
             setStatus("当前没有可复制的修改意见。", "error");
             return;
@@ -6778,6 +6987,9 @@
         on("btnScienceWriteAll", "click", writeAllScienceComments);
         on("btnScienceExport", "click", exportScienceComments);
         on("btnScienceCopy", "click", copyScienceMarkdown);
+        on("btnScienceRestoreAll", "click", function () {
+            restoreScienceComments((state.science && state.science.ignoredComments || []).slice());
+        });
 
         // 提示词与知识库
         on("presetEditorSelect", "change", function () {

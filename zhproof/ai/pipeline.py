@@ -14,7 +14,14 @@ from ..engine import ProofreadEngine
 from ..rules.punctuation import is_reference_heading, is_reference_line
 from .diffing import diff_to_items
 from .prompts import build_evaluator_messages, build_messages
-from .providers import BaseProvider, MockProvider, ProviderError, strip_think_tags
+from .providers import (
+    BaseProvider,
+    MockProvider,
+    ProviderError,
+    format_content_filter_hint,
+    is_content_filter_error,
+    strip_think_tags,
+)
 from .types import Block, EditItem
 
 _CODE_FENCE_RE = re.compile(r"^\s*```[A-Za-z0-9_-]*\s*|\s*```\s*$", re.MULTILINE)
@@ -40,6 +47,12 @@ class PipelineError(Exception):
 
 def _strip_code_fences(text: str) -> str:
     return _CODE_FENCE_RE.sub("", text).strip()
+
+
+def _format_block_location(block: Block) -> str:
+    if block.kind == "table_cell" and block.table_index:
+        return f"表{block.table_index}({block.row or '?'}行{block.col or '?'}列)"
+    return f"第 {block.index + 1} 段"
 
 
 def _emit(on_event: Any, event_type: str, payload: dict[str, Any]) -> None:
@@ -780,77 +793,98 @@ class ProofreadPipeline:
         all_rag_chunks: list[dict[str, Any]] = []
         seen_rag_keys: set[Any] = set()
         prev_chunk: list[Block] | None = None
+        prev_chunk_had_filter = False
+        content_filtered_blocks: list[Block] = []
+        succeeded_blocks = 0
         evaluator_stats: dict[str, Any] = {}
 
-        try:
-            for chunk_index, chunk in enumerate(chunks):
-                rag_chunks: list[dict[str, Any]] = []
-                chunk_refs: list[str] = []
-                if rag_store is not None and kb_ids and chunk:
-                    query_text = "\n".join(block.text for block in chunk).strip()
-                    if query_text:
-                        try:
-                            rag_chunks = list(
-                                rag_store.query(
-                                    kb_ids,
-                                    query_text,
-                                    top_k=rag_top_k,
-                                    embed_fn=embed_fn,
-                                    embedding_model=embedding_model,
-                                )
-                                or []
+        for chunk_index, chunk in enumerate(chunks):
+            rag_chunks: list[dict[str, Any]] = []
+            chunk_refs: list[str] = []
+            if rag_store is not None and kb_ids and chunk:
+                query_text = "\n".join(block.text for block in chunk).strip()
+                if query_text:
+                    try:
+                        rag_chunks = list(
+                            rag_store.query(
+                                kb_ids,
+                                query_text,
+                                top_k=rag_top_k,
+                                embed_fn=embed_fn,
+                                embedding_model=embedding_model,
                             )
-                        except Exception as exc:  # noqa: BLE001 - 检索失败不阻断校对
-                            rag_chunks = []
-                            warnings.append(f"知识库检索失败，已忽略参考规范：{exc}")
-                    chunk_refs = list(
-                        dict.fromkeys(
-                            ref
-                            for ref in (
-                                _format_rag_ref(item)
-                                for item in rag_chunks
-                                if isinstance(item, dict)
-                            )
-                            if ref
+                            or []
                         )
+                    except Exception as exc:  # noqa: BLE001 - 检索失败不阻断校对
+                        rag_chunks = []
+                        warnings.append(f"知识库检索失败，已忽略参考规范：{exc}")
+                chunk_refs = list(
+                    dict.fromkeys(
+                        ref
+                        for ref in (
+                            _format_rag_ref(item)
+                            for item in rag_chunks
+                            if isinstance(item, dict)
+                        )
+                        if ref
                     )
-                    for item in rag_chunks:
-                        if not isinstance(item, dict):
-                            continue
-                        key: Any = item.get("chunk_id")
-                        if key is None:
-                            key = (
-                                item.get("kb_id"),
-                                item.get("doc_id"),
-                                item.get("heading"),
-                                item.get("content"),
-                            )
-                        if key in seen_rag_keys:
-                            continue
-                        seen_rag_keys.add(key)
-                        all_rag_chunks.append(item)
-                    _emit(
-                        on_event,
-                        "rag",
-                        {
-                            "chunk_index": chunk_index,
-                            "count": len(rag_chunks),
-                            "refs": list(chunk_refs),
-                            "chunks": [
-                                {
-                                    "source_name": item.get("source_name", ""),
-                                    "heading": item.get("heading", ""),
-                                    "score": item.get("score"),
-                                    "mode": item.get("mode", ""),
-                                }
-                                for item in rag_chunks
-                                if isinstance(item, dict)
-                            ],
-                        },
-                    )
+                )
+                for item in rag_chunks:
+                    if not isinstance(item, dict):
+                        continue
+                    key: Any = item.get("chunk_id")
+                    if key is None:
+                        key = (
+                            item.get("kb_id"),
+                            item.get("doc_id"),
+                            item.get("heading"),
+                            item.get("content"),
+                        )
+                    if key in seen_rag_keys:
+                        continue
+                    seen_rag_keys.add(key)
+                    all_rag_chunks.append(item)
+                _emit(
+                    on_event,
+                    "rag",
+                    {
+                        "chunk_index": chunk_index,
+                        "count": len(rag_chunks),
+                        "refs": list(chunk_refs),
+                        "chunks": [
+                            {
+                                "source_name": item.get("source_name", ""),
+                                "heading": item.get("heading", ""),
+                                "score": item.get("score"),
+                                "mode": item.get("mode", ""),
+                            }
+                            for item in rag_chunks
+                            if isinstance(item, dict)
+                        ],
+                    },
+                )
 
-                messages = build_messages(
-                    chunk,
+            _emit(
+                on_event,
+                "stream_progress",
+                {
+                    "phase": "chunk_start",
+                    "chunk_index": chunk_index,
+                    "chunk_total": total_chunks,
+                },
+            )
+
+            def _run_sub_chunk(
+                sub_chunk: list[Block],
+                *,
+                context_prefix: list[Block] | None,
+                budget_ref: list[int],
+            ) -> list[EditItem]:
+                nonlocal succeeded_blocks
+                if not sub_chunk:
+                    return []
+                sub_messages = build_messages(
+                    sub_chunk,
                     requirements=requirements,
                     glossary_entries=store.entries,
                     tables=table_list,
@@ -861,87 +895,146 @@ class ProofreadPipeline:
                     custom_prompt=custom_prompt,
                     check_options=check_options,
                     rag_chunks=rag_chunks,
-                    context_prefix=prev_chunk[-2:] if prev_chunk else None,
+                    context_prefix=context_prefix,
                     request_notes=request_notes,
                 )
-                _emit(
-                    on_event,
-                    "stream_progress",
-                    {
-                        "phase": "chunk_start",
-                        "chunk_index": chunk_index,
-                        "chunk_total": total_chunks,
-                    },
-                )
-                chunk_meta: dict[str, Any] = {}
-                corrected, chunk_reasoning = _call_model(
-                    provider,
-                    messages,
-                    on_event=on_event,
-                    chunk_index=chunk_index,
-                    overrides=overrides,
-                    meta_out=chunk_meta,
-                    expected_chars=sum(len(block.text) for block in chunk),
-                    total_chunks=total_chunks,
-                )
-                if chunk_meta.get("finish_reason") == "length":
-                    warnings.append(
-                        f"第 {chunk_index + 1} 分片模型输出触及长度上限（finish_reason=length），后半段可能被截断；建议在设置中将 Max Tokens 留空或调大。"
-                    )
-                if chunk_reasoning:
-                    reasoning_parts.append(chunk_reasoning)
-
+                sub_meta: dict[str, Any] = {}
                 try:
-                    revised_map = parse_tagged_output(corrected, chunk)
-                except ProviderError as strict_exc:
-                    if len(chunk) > 1:
-                        revised_map = parse_tagged_output_tolerant(corrected, chunk)
+                    corrected, sub_reasoning = _call_model(
+                        provider,
+                        sub_messages,
+                        on_event=on_event,
+                        chunk_index=chunk_index,
+                        overrides=overrides,
+                        meta_out=sub_meta,
+                        expected_chars=sum(len(block.text) for block in sub_chunk),
+                        total_chunks=total_chunks,
+                    )
+                    if sub_meta.get("finish_reason") == "length":
                         warnings.append(
-                            f"第 {chunk_index + 1} 分片模型输出缺少部分段落标签，已按原文补齐：{strict_exc}"
+                            f"第 {chunk_index + 1} 分片模型输出触及长度上限（finish_reason=length），后半段可能被截断；建议在设置中将 Max Tokens 留空或调大。"
                         )
-                    else:
+                    if sub_reasoning:
+                        reasoning_parts.append(sub_reasoning)
+                    try:
+                        revised_map = parse_tagged_output(corrected, sub_chunk)
+                    except ProviderError as strict_exc:
+                        if sub_meta.get("finish_reason") == "content_filter":
+                            raise ProviderError(
+                                "模型输出被内容安全审核拦截（finish_reason=content_filter）",
+                                code="content_filter",
+                            ) from strict_exc
+                        if len(sub_chunk) > 1:
+                            revised_map = parse_tagged_output_tolerant(corrected, sub_chunk)
+                            warnings.append(
+                                f"第 {chunk_index + 1} 分片模型输出缺少部分段落标签，已按原文补齐：{strict_exc}"
+                            )
+                        else:
+                            raise
+                except ProviderError as exc:
+                    if not is_content_filter_error(exc):
                         raise
+                    if len(sub_chunk) > 1 and budget_ref[0] > 0:
+                        budget_ref[0] -= 1
+                        _emit(
+                            on_event,
+                            "status",
+                            {
+                                "stage": "content_filter_split",
+                                "message": f"第 {chunk_index + 1} 分片触发内容审核，正在自动拆段隔离敏感段落…",
+                                "chunk_index": chunk_index,
+                            },
+                        )
+                        mid = len(sub_chunk) // 2
+                        left_items = _run_sub_chunk(
+                            sub_chunk[:mid], context_prefix=None, budget_ref=budget_ref
+                        )
+                        right_items = _run_sub_chunk(
+                            sub_chunk[mid:], context_prefix=None, budget_ref=budget_ref
+                        )
+                        return left_items + right_items
+                    content_filtered_blocks.extend(sub_chunk)
+                    return []
 
-                chunk_items: list[EditItem] = []
-                for block in chunk:
+                sub_items: list[EditItem] = []
+                for block in sub_chunk:
                     for item in diff_to_items(block.index, block.text, revised_map[block.index]):
                         decorated = _decorate(item, block)
                         if chunk_refs:
                             decorated.rag_refs = list(chunk_refs)
-                        chunk_items.append(decorated)
+                        sub_items.append(decorated)
 
                 if request_notes:
                     notes = parse_edit_notes(corrected)
                     if notes:
-                        _apply_notes_to_items(chunk_items, notes)
+                        _apply_notes_to_items(sub_items, notes)
 
                 normalized_items: list[EditItem] = []
-                for item in chunk_items:
+                for item in sub_items:
                     block_text = block_text_by_index.get(item.paragraph_index, "")
                     item.reason = normalize_concise_reason(item.reason, item, block_text)
                     if item.paragraph_index in ref_block_indices and _is_ref_punct_to_fullwidth(item):
                         continue
                     normalized_items.append(item)
-                chunk_items = normalized_items
-                ai_items.extend(chunk_items)
-                for ref in chunk_refs:
-                    if ref not in aggregated_refs:
-                        aggregated_refs.append(ref)
-                _emit(
-                    on_event,
-                    "chunk_progress",
-                    {
-                        "chunk_index": chunk_index,
-                        "chunk_total": total_chunks,
-                        "done": chunk_index + 1,
-                        "total": total_chunks,
-                        "blocks": len(chunk),
-                    },
+                succeeded_blocks += len(sub_chunk)
+                return normalized_items
+
+            filtered_before = len(content_filtered_blocks)
+            initial_context = (
+                None if prev_chunk_had_filter else (prev_chunk[-2:] if prev_chunk else None)
+            )
+            try:
+                chunk_items = _run_sub_chunk(
+                    chunk,
+                    context_prefix=initial_context,
+                    budget_ref=[12],
                 )
-                prev_chunk = chunk
-        except ProviderError as exc:
-            ai_error = str(exc)
-            warnings.append(f"AI 校对失败，已仅返回规则结果：{exc}")
+            except ProviderError as exc:
+                ai_error = str(exc)
+                if succeeded_blocks > 0:
+                    warnings.append(
+                        f"第 {chunk_index + 1}/{total_chunks} 分片 AI 调用失败，已保留已完成分片结果：{exc}"
+                    )
+                else:
+                    warnings.append(f"AI 校对失败，已仅返回规则结果：{exc}")
+                break
+
+            chunk_had_filter = len(content_filtered_blocks) > filtered_before
+            ai_items.extend(chunk_items)
+            for ref in chunk_refs:
+                if ref not in aggregated_refs:
+                    aggregated_refs.append(ref)
+            _emit(
+                on_event,
+                "chunk_progress",
+                {
+                    "chunk_index": chunk_index,
+                    "chunk_total": total_chunks,
+                    "done": chunk_index + 1,
+                    "total": total_chunks,
+                    "blocks": len(chunk),
+                },
+            )
+            prev_chunk = chunk
+            prev_chunk_had_filter = chunk_had_filter
+
+        if content_filtered_blocks:
+            loc_list = [_format_block_location(b) for b in content_filtered_blocks[:6]]
+            loc_text = "、".join(loc_list)
+            if len(content_filtered_blocks) > 6:
+                loc_text += f" 等 {len(content_filtered_blocks)} 处"
+            if succeeded_blocks > 0:
+                warnings.append(
+                    f"模型服务内容安全审核拦截了 {len(content_filtered_blocks)} 处段落（{loc_text}），"
+                    "已自动拆段跳过并保留其余段落的 AI 校对结果；"
+                    "被跳过段落请人工核对，或切换其他模型/关闭深度思考后重试。"
+                )
+            elif not ai_error:
+                ai_error = format_content_filter_hint()
+                warnings.append(
+                    f"AI 校对被模型服务内容安全审核拦截（涉及 {loc_text}），"
+                    "已仅返回规则结果；建议切换其他模型或关闭深度思考后重试。"
+                )
 
         if options.get("enable_evaluator") and ai_items:
             _emit(

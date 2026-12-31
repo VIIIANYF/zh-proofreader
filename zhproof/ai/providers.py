@@ -444,6 +444,32 @@ def _extract_error_message(error_obj: Any) -> str:
     return str(error_obj)[:300]
 
 
+_CONTENT_FILTER_RE = re.compile(
+    r"inappropriate\s+content|data_?inspection_?failed|content[_\s-]?filter"
+    r"|content\s+management\s+policy|safety[_\s-]?check|sensitive\s+content"
+    r"|moderation|内容安全|敏感内容|审核不通过|风控拦截",
+    re.I,
+)
+
+
+def is_content_filter_error(exc_or_text: Any) -> bool:
+    """判断异常或错误信息是否属于上游模型服务的内容安全审核拦截。"""
+    if exc_or_text is None:
+        return False
+    if str(getattr(exc_or_text, "code", "") or "").strip().lower() == "content_filter":
+        return True
+    return bool(_CONTENT_FILTER_RE.search(str(exc_or_text)))
+
+
+def format_content_filter_hint(raw_error: str = "") -> str:
+    """生成面向用户的中文内容安全审核拦截提示。"""
+    base = "模型服务触发内容安全审核拦截（通常因医学/专业词汇或敏感表述误判，可尝试切换其他模型或关闭深度思考）"
+    detail = str(raw_error or "").strip()
+    if detail and detail not in base:
+        return f"{base}：{detail[:200]}"
+    return base
+
+
 def _format_empty_content_error(
     *,
     finish_reason: str = "",
@@ -479,6 +505,8 @@ def _format_empty_content_error(
     if reasoning_tokens is not None:
         stats_parts.append(f"reasoning_tokens={reasoning_tokens}")
 
+    if finish_reason == "content_filter":
+        return "模型输出被内容安全审核拦截（finish_reason=content_filter）"
     if finish_reason == "length":
         meta = "，".join(stats_parts)
         return (
@@ -858,7 +886,10 @@ class OpenAICompatibleProvider(BaseProvider):
                 if attempt == 0 and retry_payload is not None:
                     current = retry_payload
                     continue
-                raise ProviderError(f"API 返回 HTTP {exc.status_code}：{exc.detail}") from exc
+                raise ProviderError(
+                    f"API 返回 HTTP {exc.status_code}：{exc.detail}",
+                    code="content_filter" if is_content_filter_error(exc.detail) else "",
+                ) from exc
         if not isinstance(data, dict):
             preview = json.dumps(data, ensure_ascii=False)[:300]
             raise ProviderError(f"模型返回格式异常：{preview}")
@@ -874,7 +905,11 @@ class OpenAICompatibleProvider(BaseProvider):
         """解析完整 JSON 响应，返回 ``(content, reasoning, usage, finish_reason)``。"""
         choices = data.get("choices") or []
         if data.get("error") and not choices:
-            raise ProviderError(f"模型服务返回错误：{_extract_error_message(data['error'])}")
+            err_msg = _extract_error_message(data["error"])
+            raise ProviderError(
+                f"模型服务返回错误：{err_msg}",
+                code="content_filter" if is_content_filter_error(err_msg) else "",
+            )
         if not isinstance(choices, list) or not choices:
             preview = json.dumps(data, ensure_ascii=False)[:300]
             raise ProviderError(f"模型返回缺少 choices：{preview}")
@@ -914,7 +949,8 @@ class OpenAICompatibleProvider(BaseProvider):
                     reasoning=reasoning,
                     usage=usage,
                     max_tokens=sent_max_tokens,
-                )
+                ),
+                code="content_filter" if finish_reason == "content_filter" else "",
             )
         return CompletionResult(
             content=content,
@@ -1104,8 +1140,10 @@ class OpenAICompatibleProvider(BaseProvider):
                     usage = copy.deepcopy(chunk_usage)
                 choices = chunk.get("choices")
                 if chunk.get("error") and not choices:
+                    err_msg = _extract_error_message(chunk["error"])
                     raise ProviderError(
-                        f"模型服务返回错误：{_extract_error_message(chunk['error'])}"
+                        f"模型服务返回错误：{err_msg}",
+                        code="content_filter" if is_content_filter_error(err_msg) else "",
                     )
                 if not isinstance(choices, list):
                     return
@@ -1249,7 +1287,8 @@ class OpenAICompatibleProvider(BaseProvider):
                     reasoning=attempt_reasoning or reasoning,
                     usage=usage,
                     max_tokens=current.get("max_tokens"),
-                )
+                ),
+                code="content_filter" if finish_reason == "content_filter" else "",
             )
         raise ProviderError("模型返回了空内容")
 

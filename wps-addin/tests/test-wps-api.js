@@ -1316,6 +1316,40 @@ function makeRevisionHarness(paragraphText, revisions, base) {
     assert.strictEqual(wps.highlightPreview, undefined, "highlightPreview must be removed");
     assert.strictEqual(wps.clearHighlights, undefined, "clearHighlights must be removed");
 
+    // 12d) addReviewComments 记录 _commentRef，removeReviewComment 安全删除。
+    const revComments = [];
+    const docRev = {
+        Paragraphs: {
+            Count: 1,
+            Item() {
+                return { Range: { Start: 0, End: 5, Text: "示例文字。" } };
+            }
+        },
+        Range(s, e) {
+            return { Start: s, End: e, Text: "示例文字。".slice(s, e) };
+        },
+        Comments: {
+            Add(range, text) {
+                const obj = { range, text, deleted: false, Delete() { this.deleted = true; } };
+                revComments.push(obj);
+                return obj;
+            }
+        }
+    };
+    global.window.Application = {
+        ScreenUpdating: true,
+        ScreenRefresh() {},
+        ActiveDocument: docRev
+    };
+    const rc = { category: "逻辑严密性", target_id: "P1", anchor_text: "示例", comment: "测试批注" };
+    const rcRes = wps.addReviewComments([rc], [{ index: 0, kind: "paragraph", text: "示例文字。", range_start: 0, range_end: 5, paragraph_number: 1 }]);
+    assert.strictEqual(rcRes.added, 1);
+    assert.ok(rc._commentRef, "addReviewComments must attach _commentRef");
+    assert.strictEqual(wps.removeReviewComment(rc), true);
+    assert.strictEqual(revComments[0].deleted, true);
+    assert.strictEqual(rc._commentRef, null);
+    assert.strictEqual(wps.removeReviewComment(rc), false);
+
     // 12c) applyItems：返回 appliedItems，且仅包含实际写入成功的项。
     let docStr = "甲错乙对丙";
     const docApply = {

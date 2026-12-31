@@ -169,11 +169,25 @@ def _call_provider(
     overrides=...)``（返回带 ``.content`` / ``.reasoning`` 的结果对象）；否则退回
     简单的 ``provider.complete(messages) -> str``（兼容测试用 FakeProvider）。
     """
+    from ..ai.providers import (
+        ProviderError,
+        format_content_filter_hint,
+        is_content_filter_error,
+    )
+
     if provider is None:
         raise ValueError("provider 不能为空")
     stream_complete = getattr(provider, "stream_complete", None)
     if callable(stream_complete):
-        res = stream_complete(messages, on_reasoning=on_reasoning, overrides=overrides)
+        try:
+            res = stream_complete(messages, on_reasoning=on_reasoning, overrides=overrides)
+        except ProviderError as exc:
+            if is_content_filter_error(exc):
+                raise ProviderError(
+                    f"{format_content_filter_hint()}（原始信息：{exc}）",
+                    code="content_filter",
+                ) from exc
+            raise
         if meta_out is not None and res is not None:
             if isinstance(res, dict):
                 finish_reason = res.get("finish_reason")
@@ -198,7 +212,15 @@ def _call_provider(
     complete = getattr(provider, "complete", None)
     if not callable(complete):
         raise TypeError("provider 需要提供 stream_complete 或 complete 方法")
-    return str(complete(messages) or ""), ""
+    try:
+        return str(complete(messages) or ""), ""
+    except ProviderError as exc:
+        if is_content_filter_error(exc):
+            raise ProviderError(
+                f"{format_content_filter_hint()}（原始信息：{exc}）",
+                code="content_filter",
+            ) from exc
+        raise
 
 
 # ---------------------------------------------------------------------------

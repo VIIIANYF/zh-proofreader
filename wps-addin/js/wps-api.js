@@ -2914,7 +2914,10 @@
                             "] " +
                             text;
                     }
-                    comments.Add(located.range, text);
+                    var commentObj = comments.Add(located.range, text);
+                    if (commentObj) {
+                        entry._commentRef = commentObj;
+                    }
                     added += 1;
                 } catch (error) {
                     failed += 1;
@@ -2922,6 +2925,20 @@
             });
         });
         return { added: added, failed: failed, fallbacks: fallbacks };
+    }
+
+    function removeReviewComment(reviewComment) {
+        if (!reviewComment || !reviewComment._commentRef) {
+            return false;
+        }
+        try {
+            reviewComment._commentRef.Delete();
+        } catch (error) {
+            reviewComment._commentRef = null;
+            return false;
+        }
+        reviewComment._commentRef = null;
+        return true;
     }
 
     function locateReviewComment(reviewComment, blocks) {
@@ -2964,6 +2981,7 @@
         clearProofComments: clearProofComments,
         locateReviewCommentRange: locateReviewCommentRange,
         addReviewComments: addReviewComments,
+        removeReviewComment: removeReviewComment,
         locateReviewComment: locateReviewComment
     };
 
